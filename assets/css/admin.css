@@ -16,28 +16,30 @@
 	grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 }
 
-.cmp-cards.cmp-cards-4,
-.cmp-cards-4 {
-	grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-	width: 100%;
-}
+@media (min-width: 1025px) {
+	.cmp-cards.cmp-cards-4,
+	.cmp-cards-4 {
+		grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+		width: 100%;
+	}
 
-.cmp-cards.cmp-cards-5,
-.cmp-cards-5 {
-	grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
-	width: 100%;
-}
+	.cmp-cards.cmp-cards-5,
+	.cmp-cards-5 {
+		grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+		width: 100%;
+	}
 
-.cmp-cards.cmp-cards-6,
-.cmp-cards-6 {
-	grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
-	width: 100%;
-}
+	.cmp-cards.cmp-cards-6,
+	.cmp-cards-6 {
+		grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+		width: 100%;
+	}
 
-.cmp-cards.cmp-cards-3,
-.cmp-cards-3 {
-	grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-	width: 100%;
+	.cmp-cards.cmp-cards-3,
+	.cmp-cards-3 {
+		grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+		width: 100%;
+	}
 }
 
 .cmp-card,
@@ -2703,13 +2705,18 @@ form.cmp-loading::after {
 
 /* Tablet & Medium Screens (<= 1024px) */
 @media screen and (max-width: 1024px) {
+	.cmp-cards.cmp-cards-6,
 	.cmp-cards-6,
 	.cmp-batch-cards-styled,
 	.cmp-batch-cards-pro {
 		grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
 	}
 
+	.cmp-cards.cmp-cards-4,
 	.cmp-cards-4,
+	.cmp-cards.cmp-cards-5,
+	.cmp-cards-5,
+	.cmp-cards.cmp-cards-3,
 	.cmp-cards-3,
 	.cmp-executive-kpi-grid,
 	.cmp-action-grid {
@@ -2899,16 +2906,23 @@ form.cmp-loading::after {
 
 	/* KPI Cards Grid - 2 per row for high density, clean mobile viewing */
 	.cmp-cards,
+	.cmp-cards.cmp-cards-6,
 	.cmp-cards-6,
+	.cmp-cards.cmp-cards-5,
+	.cmp-cards-5,
+	.cmp-cards.cmp-cards-4,
 	.cmp-cards-4,
+	.cmp-cards.cmp-cards-3,
 	.cmp-cards-3,
 	.cmp-batch-cards-styled,
 	.cmp-batch-cards-pro,
+	.cmp-dashboard-metrics,
 	.cmp-executive-kpi-grid {
 		display: grid !important;
 		grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
 		gap: 10px !important;
 		margin: 12px 0 !important;
+		width: 100% !important;
 	}
 
 	.cmp-card,
@@ -2936,8 +2950,10 @@ form.cmp-loading::after {
 		font-weight: 600 !important;
 		color: #64748b !important;
 		white-space: normal !important;
-		word-break: break-word !important;
+		word-break: normal !important;
 		overflow-wrap: break-word !important;
+		hyphens: none !important;
+		-webkit-hyphens: none !important;
 		line-height: 1.35 !important;
 		display: block !important;
 	}
@@ -2946,12 +2962,12 @@ form.cmp-loading::after {
 	.cmp-kpi-value,
 	.cmp-stat-value,
 	.cmp-action-card strong {
-		font-size: clamp(16px, 4.2vw, 21px) !important;
+		font-size: clamp(14px, 3.8vw, 19px) !important;
 		font-weight: 800 !important;
 		margin-top: 4px !important;
-		white-space: normal !important;
-		word-break: break-all !important;
-		overflow-wrap: anywhere !important;
+		white-space: nowrap !important;
+		word-break: normal !important;
+		overflow-wrap: normal !important;
 		line-height: 1.25 !important;
 		display: block !important;
 	}
@@ -3056,19 +3072,28 @@ form.cmp-loading::after {
 	.cmp-table-scroll {
 		display: block !important;
 		width: 100% !important;
+		max-width: 100% !important;
 		overflow-x: auto !important;
 		-webkit-overflow-scrolling: touch !important;
 		border-radius: 8px !important;
 		border: 1px solid #e2e8f0 !important;
 		background: #ffffff !important;
 		margin-bottom: 16px !important;
+		position: relative !important;
+		clear: both !important;
 	}
 
-	.cmp-table-scroll table.widefat {
-		min-width: 660px !important;
+	.cmp-table-scroll table.widefat,
+	.cmp-table-responsive table {
+		min-width: 820px !important;
 		width: 100% !important;
 		margin: 0 !important;
 		border: none !important;
+		table-layout: auto !important;
+	}
+
+	.cmp-table-scroll-y table.widefat {
+		min-width: 480px !important;
 	}
 
 	.cmp-table-scroll table.widefat th {
@@ -3078,6 +3103,7 @@ form.cmp-loading::after {
 		font-weight: 700 !important;
 		color: #475569 !important;
 		border-bottom: 1px solid #e2e8f0 !important;
+		white-space: nowrap !important;
 	}
 
 	.cmp-table-scroll table.widefat td {
@@ -3085,6 +3111,45 @@ form.cmp-loading::after {
 		font-size: 13px !important;
 		border-bottom: 1px solid #f1f5f9 !important;
 		vertical-align: middle !important;
+		white-space: nowrap !important;
+	}
+
+	/* Student Row Specific Mobile Protections */
+	.cmp-student-row-info {
+		display: flex !important;
+		align-items: center !important;
+		gap: 10px !important;
+		min-width: 170px !important;
+		white-space: nowrap !important;
+	}
+
+	.cmp-student-row-avatar {
+		width: 36px !important;
+		height: 36px !important;
+		min-width: 36px !important;
+		flex-shrink: 0 !important;
+	}
+
+	.cmp-student-row-meta {
+		white-space: nowrap !important;
+	}
+
+	.cmp-student-row-name {
+		font-size: 13px !important;
+		font-weight: 700 !important;
+		white-space: nowrap !important;
+		display: inline-block !important;
+	}
+
+	.cmp-pill.cmp-pill-id {
+		font-size: 11px !important;
+		white-space: nowrap !important;
+		display: inline-block !important;
+		margin-top: 2px !important;
+	}
+
+	.cmp-actions {
+		white-space: nowrap !important;
 	}
 
 	.cmp-actions .button {
@@ -3092,6 +3157,8 @@ form.cmp-loading::after {
 		line-height: 26px !important;
 		padding: 0 8px !important;
 		font-size: 11px !important;
+		white-space: nowrap !important;
+		display: inline-block !important;
 	}
 
 	/* Panels & Layout */
@@ -3170,7 +3237,8 @@ form.cmp-loading::after {
 	.cmp-kpi-value,
 	.cmp-stat-value,
 	.cmp-action-card strong {
-		font-size: clamp(15px, 4vw, 19px) !important;
+		font-size: clamp(13px, 3.6vw, 17px) !important;
+		white-space: nowrap !important;
 	}
 }
 

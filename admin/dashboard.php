@@ -50,7 +50,12 @@ function cmp_render_dashboard_page() {
 	$today_start             = current_time( 'Y-m-d 00:00:00' );
 	$today_admissions        = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE created_at >= %s", $today_start ) );
 	$today_revenue           = (float) $wpdb->get_var( $wpdb->prepare( "SELECT SUM(amount) FROM " . cmp_table( 'payments' ) . " WHERE is_deleted = 0 AND (payment_date >= %s OR created_at >= %s)", $today_start, $today_start ) );
-	$pending_utr_count       = (int) $wpdb->get_var( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND notes NOT LIKE '%[APPROVED_UTR:%'" );
+
+	// Auto-heal UTR notes: if student fees are fully cleared/paid, mark their UTR note as approved
+	$wpdb->query( "UPDATE " . cmp_table( 'students' ) . " SET notes = REPLACE(notes, '[TEMP_LINK_UTR:', '[APPROVED_UTR:') WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND total_fee <= paid_fee" );
+
+	// Count only active admissions awaiting payment verification where balance is actually pending
+	$pending_utr_count       = (int) $wpdb->get_var( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND notes NOT LIKE '%[APPROVED_UTR:%' AND total_fee > paid_fee AND batch_id > 0" );
 	$completed_batches_count = (int) $wpdb->get_var( "SELECT COUNT(id) FROM " . cmp_table( 'batches' ) . " WHERE status = 'completed'" );
 
 	wp_add_inline_script(
@@ -85,7 +90,7 @@ function cmp_render_dashboard_page() {
 							<p style="margin:2px 0 0 0; color:#b45309; font-size:12px;"><?php esc_html_e( 'Students have submitted UPI / UTR numbers via temporary links and are waiting for verification.', 'class-manager-pro' ); ?></p>
 						</div>
 					</div>
-					<a href="<?php echo esc_url( cmp_admin_url( 'cmp-batches' ) ); ?>" class="button button-primary" style="background:#d97706;border-color:#d97706;">
+					<a href="<?php echo esc_url( cmp_admin_url( 'cmp-students', array( 's' => '[TEMP_LINK_UTR:' ) ) ); ?>" class="button button-primary" style="background:#d97706;border-color:#d97706;">
 						<?php esc_html_e( 'Review & Approve Admissions →', 'class-manager-pro' ); ?>
 					</a>
 				</div>

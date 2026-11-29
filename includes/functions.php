@@ -4873,6 +4873,7 @@ function cmp_handle_approve_temp_admission_utr() {
 
 	// Update student to fully paid and update notes
 	$new_notes = str_replace( '[TEMP_LINK_UTR:' . $utr . ']', '[APPROVED_UTR:' . $utr . ']', (string) $student->notes );
+	$new_notes = str_replace( '[TEMP_LINK_UTR:', '[APPROVED_UTR:', $new_notes );
 	cmp_update_student(
 		$student->id,
 		array(
@@ -6027,6 +6028,11 @@ function cmp_recalculate_student_paid_fee( $student_id ) {
 	if ( (float) $paid_fee > (float) $student->total_fee ) {
 		$update_fields['total_fee'] = $paid_fee;
 		$update_formats[]           = '%f';
+	}
+
+	if ( (float) $paid_fee >= (float) $student->total_fee && strpos( (string) $student->notes, '[TEMP_LINK_UTR:' ) !== false ) {
+		$update_fields['notes'] = str_replace( '[TEMP_LINK_UTR:', '[APPROVED_UTR:', (string) $student->notes );
+		$update_formats[]       = '%s';
 	}
 
 	$updated = $wpdb->update(

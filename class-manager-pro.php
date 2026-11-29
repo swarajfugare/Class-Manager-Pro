@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CMP_VERSION', '4.0.0' );
+define( 'CMP_VERSION', '4.0.1' );
 define( 'CMP_PLUGIN_FILE', __FILE__ );
 define( 'CMP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CMP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -132,11 +132,15 @@ function cmp_enqueue_admin_assets( $hook ) {
 		return;
 	}
 
+	$css_version = file_exists( CMP_PLUGIN_DIR . 'assets/css/admin.css' )
+		? CMP_VERSION . '.' . filemtime( CMP_PLUGIN_DIR . 'assets/css/admin.css' )
+		: CMP_VERSION;
+
 	wp_enqueue_style(
 		'cmp-admin',
 		CMP_PLUGIN_URL . 'assets/css/admin.css',
 		array(),
-		CMP_VERSION
+		$css_version
 	);
 
 	if ( in_array( $page, array( 'cmp-analytics', 'cmp-dashboard' ), true ) ) {

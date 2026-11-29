@@ -2738,6 +2738,14 @@ function cmp_get_batches_with_metrics() {
 
 	global $wpdb;
 
+	// Repair any student records whose total_fee was artificially inflated beyond the batch fee
+	$wpdb->query(
+		'UPDATE ' . cmp_table( 'students' ) . ' s
+		INNER JOIN ' . cmp_table( 'batches' ) . ' b ON b.id = s.batch_id
+		SET s.total_fee = b.batch_fee
+		WHERE b.batch_fee > 0 AND s.total_fee > b.batch_fee AND s.paid_fee <= b.batch_fee'
+	);
+
 	$results = $wpdb->get_results(
 		'SELECT
 			b.*,
@@ -2801,6 +2809,24 @@ function cmp_get_batch_metrics( $batch_id ) {
 
 	$batch_id = absint( $batch_id );
 	$batch    = cmp_get_batch( $batch_id );
+
+	if ( $batch ) {
+		$batch_fee = cmp_get_batch_effective_fee( $batch );
+		if ( $batch_fee > 0 ) {
+			// Auto-repair any student whose total_fee was inflated beyond the batch fee
+			$wpdb->query(
+				$wpdb->prepare(
+					'UPDATE ' . cmp_table( 'students' ) . '
+					SET total_fee = %f
+					WHERE batch_id = %d AND total_fee > %f AND paid_fee <= %f',
+					$batch_fee,
+					$batch_id,
+					$batch_fee,
+					$batch_fee
+				)
+			);
+		}
+	}
 	$fees     = $wpdb->get_row(
 		$wpdb->prepare(
 			'SELECT COALESCE(SUM(total_fee), 0) AS total_fee, COALESCE(SUM(paid_fee), 0) AS paid_fee
@@ -6283,48 +6309,6 @@ function cmp_prepare_payment_payload( $data, $existing_payment = null ) {
 		return new WP_Error( 'cmp_invalid_payment_context', __( 'Manual payments must use the student\'s current class and batch.', 'class-manager-pro' ) );
 	}
 
-	$allowed_amount    = cmp_get_payment_remaining_allowed_amount( $student_id, $class_id, $batch_id, $exclude_id );
-	$is_gateway_import = in_array( $payment_mode, array( 'razorpay', 'upi' ), true ) || ! empty( $data['allow_overpayment'] );
-
-	if ( $allowed_amount <= 0 ) {
-		if ( $is_gateway_import ) {
-			// Real gateway transaction: expand student total_fee to accommodate the new payment
-			global $wpdb;
-			$new_total_fee = (float) $student->total_fee + (float) $amount;
-			$wpdb->update(
-				cmp_table( 'students' ),
-				array( 'total_fee' => $new_total_fee ),
-				array( 'id' => (int) $student_id ),
-				array( '%f' ),
-				array( '%d' )
-			);
-			$student->total_fee = $new_total_fee;
-			$allowed_amount     = $amount;
-		} else {
-			return new WP_Error( 'cmp_payment_not_allowed', __( 'This student has no remaining fee balance for the selected batch.', 'class-manager-pro' ) );
-		}
-	} elseif ( $amount > $allowed_amount ) {
-		if ( $is_gateway_import ) {
-			// Gateway payment exceeds current remaining balance: expand student total_fee
-			global $wpdb;
-			$new_total_fee = (float) $student->paid_fee + (float) $amount;
-			if ( $new_total_fee > (float) $student->total_fee ) {
-				$wpdb->update(
-					cmp_table( 'students' ),
-					array( 'total_fee' => $new_total_fee ),
-					array( 'id' => (int) $student_id ),
-					array( '%f' ),
-					array( '%d' )
-				);
-				$student->total_fee = $new_total_fee;
-			}
-			$allowed_amount = $amount;
-		} else {
-			$amount = $allowed_amount;
-			cmp_set_payment_operation_notice( __( 'Entered amount exceeds allowed fee. Adjusted automatically.', 'class-manager-pro' ), 'warning' );
-		}
-	}
-
 	if ( '' !== $transaction_id && cmp_payment_exists( $transaction_id, $exclude_id ) ) {
 		return new WP_Error( 'cmp_duplicate_payment', __( 'This transaction has already been recorded.', 'class-manager-pro' ) );
 	}
@@ -6341,6 +6325,29 @@ function cmp_prepare_payment_payload( $data, $existing_payment = null ) {
 		),
 		$exclude_id
 	);
+
+	if ( $duplicate ) {
+		return new WP_Error( 'cmp_duplicate_payment', __( 'An identical payment has already been recorded for this student today.', 'class-manager-pro' ) );
+	}
+
+	$allowed_amount    = cmp_get_payment_remaining_allowed_amount( $student_id, $class_id, $batch_id, $exclude_id );
+	$is_gateway_import = in_array( $payment_mode, array( 'razorpay', 'upi' ), true ) || ! empty( $data['allow_overpayment'] );
+
+	if ( $allowed_amount <= 0 ) {
+		if ( $is_gateway_import ) {
+			// Real gateway transaction: allow payment to record; paid_fee will update upon insert
+			$allowed_amount = $amount;
+		} else {
+			return new WP_Error( 'cmp_payment_not_allowed', __( 'This student has no remaining fee balance for the selected batch.', 'class-manager-pro' ) );
+		}
+	} elseif ( $amount > $allowed_amount ) {
+		if ( $is_gateway_import ) {
+			$allowed_amount = $amount;
+		} else {
+			$amount = $allowed_amount;
+			cmp_set_payment_operation_notice( __( 'Entered amount exceeds allowed fee. Adjusted automatically.', 'class-manager-pro' ), 'warning' );
+		}
+	}
 
 	if ( $duplicate ) {
 		return new WP_Error(
@@ -11992,12 +11999,11 @@ function cmp_upsert_import_student_from_payment( $payment, $batch = null ) {
 		}
 	}
 
-	if ( $total_fee <= 0 ) {
-		$total_fee = $amount > 0 ? $amount : cmp_get_batch_effective_fee( $batch );
-	}
-
-	if ( $amount > 0 ) {
-		$total_fee = max( $amount, $total_fee );
+	$effective_batch_fee = $batch ? (float) cmp_get_batch_effective_fee( $batch ) : 0;
+	if ( $effective_batch_fee > 0 ) {
+		$total_fee = $effective_batch_fee;
+	} elseif ( $total_fee <= 0 ) {
+		$total_fee = $amount > 0 ? $amount : 0;
 	}
 
 	return cmp_process_batch_registration(

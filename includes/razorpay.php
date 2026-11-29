@@ -198,6 +198,9 @@ class CMP_Razorpay_Webhook {
 		);
 
 		if ( $registration_batch ) {
+			$reg_batch_fee = (float) cmp_get_batch_effective_fee( $registration_batch );
+			$student_fee   = $reg_batch_fee > 0 ? $reg_batch_fee : ( isset( $meta['total_fee'] ) ? cmp_money_value( $meta['total_fee'] ) : $amount );
+
 			$registration_result = cmp_process_batch_registration(
 				$registration_batch,
 				$registration_payload,
@@ -205,7 +208,7 @@ class CMP_Razorpay_Webhook {
 					'registration_method' => 'razorpay_import',
 					'registration_source' => 'razorpay_webhook',
 					'send_notifications'  => true,
-					'total_fee'           => isset( $meta['total_fee'] ) ? cmp_money_value( $meta['total_fee'] ) : $amount,
+					'total_fee'           => $student_fee,
 					'paid_fee'            => null,
 					'status'              => 'active',
 					'notes_prefix'        => __( 'Created by Razorpay webhook.', 'class-manager-pro' ),

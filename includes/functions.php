@@ -2747,7 +2747,7 @@ function cmp_get_batches_with_metrics() {
 			COALESCE(st.pending_fee, 0) AS pending_fee,
 			COALESCE(st.total_fee, 0) AS total_fee,
 			COALESCE(st.paid_fee, 0) AS paid_fee,
-			(COALESCE(pay.revenue, 0) + COALESCE(b.manual_income, 0)) AS revenue,
+			(COALESCE(st.paid_fee, 0) + COALESCE(b.manual_income, 0)) AS revenue,
 			COALESCE(exp.total_expense, 0) AS total_expense,
 			COALESCE(exp.teacher_payment, 0) AS teacher_payment,
 			COALESCE(exp.ads_spend, 0) AS ads_spend,
@@ -2755,7 +2755,7 @@ function cmp_get_batches_with_metrics() {
 				WHEN COALESCE(st.total_fee, 0) > 0 THEN ROUND((COALESCE(st.paid_fee, 0) / st.total_fee) * 100, 2)
 				ELSE 0
 			END AS completion_percentage,
-			((COALESCE(pay.revenue, 0) + COALESCE(b.manual_income, 0)) - COALESCE(exp.total_expense, 0)) AS net_income
+			((COALESCE(st.paid_fee, 0) + COALESCE(b.manual_income, 0)) - COALESCE(exp.total_expense, 0)) AS net_income
 		FROM ' . cmp_table( 'batches' ) . ' b
 		LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id
 		LEFT JOIN (
@@ -2809,16 +2809,7 @@ function cmp_get_batch_metrics( $batch_id ) {
 			$batch_id
 		)
 	);
-	$revenue  = (float) $wpdb->get_var(
-		$wpdb->prepare(
-			'SELECT COALESCE(SUM(' . cmp_payment_reporting_amount_sql( 'p' ) . '), 0)
-			FROM ' . cmp_table( 'payments' ) . ' p
-			LEFT JOIN ' . cmp_table( 'students' ) . ' s ON s.id = p.student_id
-			WHERE p.is_deleted = 0 AND ' . cmp_payment_batch_sql( 'p', 's' ) . ' = %d',
-			$batch_id
-		)
-	);
-	$revenue += $batch ? (float) $batch->manual_income : 0;
+	$revenue  = ( $fees ? (float) $fees->paid_fee : 0.0 ) + ( $batch ? (float) $batch->manual_income : 0.0 );
 	$expenses = cmp_get_batch_expense_totals( $batch_id );
 
 	return array(
@@ -11988,11 +11979,7 @@ function cmp_upsert_import_student_from_payment( $payment, $batch = null ) {
 	}
 
 	if ( ! $batch ) {
-		$batch = cmp_get_or_create_fallback_batch();
-	}
-
-	if ( ! $batch ) {
-		return new WP_Error( 'cmp_import_batch_missing', __( 'A batch could not be created for the imported payment.', 'class-manager-pro' ) );
+		return new WP_Error( 'cmp_import_batch_missing', __( 'No matching batch found for this Razorpay payment.', 'class-manager-pro' ) );
 	}
 
 	if ( ! cmp_registration_email_is_valid( $email ) ) {
@@ -12064,20 +12051,18 @@ function cmp_import_razorpay_payment( $payment, $link_map = array() ) {
 	$batch           = cmp_resolve_batch_from_razorpay_payment( $payment, $link_map );
 
 	if ( ! $batch ) {
-		$title       = cmp_razorpay_entity_title( $payment );
-		$link_result = cmp_import_razorpay_payment_link(
-			array(
-				'id'          => $payment_link_id,
-				'description' => $title,
-				'short_url'   => '',
-				'amount'      => isset( $payment['amount'] ) ? $payment['amount'] : 0,
-				'notes'       => cmp_razorpay_entity_meta( $payment ),
-			)
+		return array(
+			'status'  => 'skipped',
+			'message' => __( 'Skipped: No batch matched for this Razorpay Page ID or reference.', 'class-manager-pro' ),
 		);
+	}
 
-		if ( ! is_wp_error( $link_result ) && ! empty( $link_result['batch_id'] ) ) {
-			$batch = cmp_get_batch( (int) $link_result['batch_id'] );
-		}
+	$batch_fee = (float) cmp_get_batch_effective_fee( $batch );
+	if ( $batch_fee > 0 && abs( $batch_fee - (float) $amount ) >= 0.01 ) {
+		return array(
+			'status'  => 'skipped',
+			'message' => sprintf( __( 'Skipped: Payment amount (%.2f) does not match batch fee (%.2f).', 'class-manager-pro' ), $amount, $batch_fee ),
+		);
 	}
 
 	$student_id = cmp_upsert_import_student_from_payment( $payment, $batch );

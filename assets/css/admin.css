@@ -1407,12 +1407,19 @@ form.cmp-loading::after {
 .cmp-global-nav {
 	max-width: 100%;
 	min-width: 0;
-	overflow-x: hidden;
-	padding-bottom: 0;
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+	padding-bottom: 2px;
+}
+
+.cmp-workflow-tabs {
+	display: flex;
+	flex-wrap: nowrap;
 }
 
 .cmp-workflow-tabs .nav-tab {
-	white-space: normal;
+	white-space: nowrap;
+	flex-shrink: 0;
 }
 
 .cmp-action-board {
@@ -2689,4 +2696,345 @@ form.cmp-loading::after {
 	color: #0f172a;
 	box-shadow: 0 1px 3px rgba(0,0,0,0.1);
 }
+
+/* ==========================================================================
+   Comprehensive Mobile & Tablet Responsive Optimizations
+   ========================================================================== */
+
+/* Tablet & Medium Screens (<= 1024px) */
+@media screen and (max-width: 1024px) {
+	.cmp-cards-6,
+	.cmp-batch-cards-styled,
+	.cmp-batch-cards-pro {
+		grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+	}
+
+	.cmp-cards-4,
+	.cmp-cards-3,
+	.cmp-executive-kpi-grid,
+	.cmp-action-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+	}
+
+	.cmp-grid-2,
+	.cmp-grid-3 {
+		grid-template-columns: 1fr !important;
+	}
+}
+
+/* Mobile & Small Tablets (<= 782px - WordPress Admin Mobile Breakpoint) */
+@media screen and (max-width: 782px) {
+	.cmp-wrap {
+		margin: 8px 8px 24px 0 !important;
+		padding: 0 !important;
+		max-width: 100% !important;
+		box-sizing: border-box !important;
+	}
+
+	/* Global Top Navigation */
+	.cmp-global-nav {
+		margin: 8px 0 12px !important;
+		overflow-x: auto !important;
+		-webkit-overflow-scrolling: touch !important;
+		padding: 2px 0 6px !important;
+	}
+
+	.cmp-workflow-tabs {
+		display: flex !important;
+		flex-wrap: nowrap !important;
+		gap: 6px !important;
+		padding: 4px 6px !important;
+		min-width: max-content !important;
+		background: #f1f5f9 !important;
+		border-radius: 8px !important;
+	}
+
+	.cmp-workflow-tabs .nav-tab {
+		white-space: nowrap !important;
+		padding: 6px 12px !important;
+		font-size: 13px !important;
+		border-radius: 6px !important;
+	}
+
+	/* Pro & Batch Header */
+	.cmp-pro-header-modern,
+	.cmp-batch-pro-header {
+		flex-direction: column !important;
+		align-items: stretch !important;
+		padding: 14px !important;
+		gap: 12px !important;
+		border-radius: 8px !important;
+	}
+
+	.cmp-title-row {
+		flex-direction: column !important;
+		align-items: flex-start !important;
+		gap: 8px !important;
+	}
+
+	.cmp-title-row h1 {
+		font-size: 18px !important;
+		line-height: 1.3 !important;
+	}
+
+	.cmp-title-meta-line {
+		font-size: 12px !important;
+		gap: 6px !important;
+		flex-wrap: wrap !important;
+	}
+
+	.cmp-toolbar-pro,
+	.cmp-toolbar {
+		display: flex !important;
+		flex-wrap: wrap !important;
+		gap: 8px !important;
+		width: 100% !important;
+	}
+
+	.cmp-toolbar-pro .button,
+	.cmp-toolbar .button {
+		flex: 1 1 calc(50% - 6px) !important;
+		min-height: 38px !important;
+		line-height: 36px !important;
+		text-align: center !important;
+		justify-content: center !important;
+		font-size: 13px !important;
+		box-sizing: border-box !important;
+	}
+
+	/* Master Filter & Bulk Action Bar */
+	.cmp-master-filter-bar {
+		padding: 12px !important;
+		margin-bottom: 12px !important;
+		border-radius: 8px !important;
+	}
+
+	.cmp-master-filter-form {
+		display: flex !important;
+		flex-direction: column !important;
+		align-items: stretch !important;
+		gap: 10px !important;
+		width: 100% !important;
+	}
+
+	.cmp-master-filter-group,
+	.cmp-master-bulk-group,
+	.cmp-master-action-links {
+		display: flex !important;
+		flex-direction: column !important;
+		width: 100% !important;
+		gap: 8px !important;
+		align-items: stretch !important;
+		margin: 0 !important;
+	}
+
+	.cmp-master-search-input {
+		min-width: 100% !important;
+		width: 100% !important;
+		height: 38px !important;
+		font-size: 14px !important;
+		box-sizing: border-box !important;
+	}
+
+	.cmp-master-filter-form select {
+		width: 100% !important;
+		max-width: 100% !important;
+		height: 38px !important;
+		font-size: 14px !important;
+		box-sizing: border-box !important;
+	}
+
+	.cmp-master-filter-form .button {
+		width: 100% !important;
+		min-height: 38px !important;
+		line-height: 36px !important;
+		text-align: center !important;
+		justify-content: center !important;
+		font-size: 13px !important;
+	}
+
+	.cmp-master-divider {
+		display: none !important;
+	}
+
+	.cmp-master-action-links {
+		display: flex !important;
+		flex-direction: row !important;
+		flex-wrap: wrap !important;
+		gap: 8px !important;
+		width: 100% !important;
+		margin-top: 4px !important;
+	}
+
+	.cmp-master-action-links .button {
+		flex: 1 1 calc(50% - 4px) !important;
+		text-align: center !important;
+	}
+
+	/* KPI Cards & Stats Grid */
+	.cmp-cards,
+	.cmp-cards-6,
+	.cmp-cards-4,
+	.cmp-cards-3,
+	.cmp-batch-cards-styled,
+	.cmp-batch-cards-pro,
+	.cmp-executive-kpi-grid,
+	.cmp-action-grid {
+		grid-template-columns: 1fr !important;
+		gap: 10px !important;
+		margin: 12px 0 !important;
+	}
+
+	.cmp-card,
+	.cmp-kpi-card,
+	.cmp-stat-card-pro,
+	.cmp-action-card {
+		padding: 12px 14px !important;
+		border-radius: 8px !important;
+	}
+
+	.cmp-card strong,
+	.cmp-kpi-value,
+	.cmp-stat-value {
+		font-size: 22px !important;
+	}
+
+	/* Batch Info Strip */
+	.cmp-batch-info-strip {
+		flex-direction: column !important;
+		align-items: stretch !important;
+		gap: 8px !important;
+		padding: 12px 14px !important;
+		border-radius: 8px !important;
+	}
+
+	.cmp-info-strip-item {
+		display: flex !important;
+		justify-content: space-between !important;
+		align-items: center !important;
+		width: 100% !important;
+		border-bottom: 1px solid #f1f5f9 !important;
+		padding-bottom: 6px !important;
+	}
+
+	.cmp-info-strip-item:last-child {
+		border-bottom: none !important;
+		padding-bottom: 0 !important;
+	}
+
+	/* Reports & Analytics Tabs */
+	.cmp-analytics-tabs-bar {
+		overflow-x: auto !important;
+		-webkit-overflow-scrolling: touch !important;
+		display: flex !important;
+		flex-wrap: nowrap !important;
+		gap: 6px !important;
+		padding: 4px !important;
+		margin-bottom: 14px !important;
+	}
+
+	.cmp-tab-btn {
+		flex-shrink: 0 !important;
+		font-size: 12px !important;
+		padding: 6px 12px !important;
+	}
+
+	/* Table Responsive Touch Scrolling */
+	table.wp-list-table,
+	.cmp-table-responsive,
+	.cmp-table-scroll {
+		display: block !important;
+		width: 100% !important;
+		overflow-x: auto !important;
+		-webkit-overflow-scrolling: touch !important;
+		border-radius: 8px !important;
+		margin-bottom: 16px !important;
+	}
+
+	table.wp-list-table {
+		min-width: 600px !important;
+	}
+
+	/* Panels & Layout */
+	.cmp-panel {
+		padding: 14px !important;
+		border-radius: 8px !important;
+		margin-bottom: 14px !important;
+	}
+
+	.cmp-detail-grid {
+		grid-template-columns: 1fr !important;
+		gap: 8px !important;
+	}
+
+	/* Forms & Inputs */
+	.cmp-form .form-table,
+	.cmp-form .form-table tbody,
+	.cmp-form .form-table tr,
+	.cmp-form .form-table th,
+	.cmp-form .form-table td {
+		display: block !important;
+		width: 100% !important;
+		box-sizing: border-box !important;
+	}
+
+	.cmp-form .form-table th {
+		padding: 8px 0 4px !important;
+		font-weight: 600 !important;
+	}
+
+	.cmp-form .form-table td {
+		padding: 0 0 10px !important;
+	}
+
+	input[type="text"],
+	input[type="email"],
+	input[type="password"],
+	input[type="number"],
+	input[type="tel"],
+	input[type="date"],
+	select,
+	textarea {
+		width: 100% !important;
+		max-width: 100% !important;
+		font-size: 16px !important;
+		box-sizing: border-box !important;
+		min-height: 38px !important;
+	}
+
+	/* Action Boards */
+	.cmp-action-board {
+		padding: 12px !important;
+		margin: 12px 0 !important;
+	}
+
+	/* Charts */
+	.cmp-chart {
+		width: 100% !important;
+		max-width: 100% !important;
+		min-height: 220px !important;
+	}
+}
+
+/* Extra Small Phones (<= 480px) */
+@media screen and (max-width: 480px) {
+	.cmp-toolbar-pro .button,
+	.cmp-toolbar .button,
+	.cmp-master-action-links .button {
+		flex: 1 1 100% !important;
+		width: 100% !important;
+	}
+
+	.cmp-kpi-header {
+		flex-direction: row !important;
+		justify-content: space-between !important;
+	}
+
+	.cmp-card strong,
+	.cmp-kpi-value,
+	.cmp-stat-value {
+		font-size: 20px !important;
+	}
+}
+
 

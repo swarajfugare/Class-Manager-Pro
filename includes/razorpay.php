@@ -148,60 +148,29 @@ class CMP_Razorpay_Webhook {
 			$batch = cmp_get_batch( $batch_id );
 		}
 
+		// Only accept payment if Razorpay payment page / link ID matches a configured batch
+		if ( ! $batch_id || ! $batch ) {
+			return rest_ensure_response(
+				array(
+					'success' => true,
+					'message' => 'Payment ignored: No batch found matching this Razorpay Page ID or reference.',
+				)
+			);
+		}
+
 		if ( $batch && ! $class_id ) {
 			$class_id = (int) $batch->class_id;
 		}
 
-		$recent_match = cmp_get_recent_intake_match( $phone, $email );
-
-		if ( $recent_match && empty( $batch_id ) && ! empty( $recent_match['batch_id'] ) ) {
-			$batch_id = (int) $recent_match['batch_id'];
-			$batch    = cmp_get_batch( $batch_id );
-			$class_id = $batch && ! $class_id ? (int) $batch->class_id : $class_id;
-		}
-
-		// Fallback resolution for Payment Page webhooks when references are omitted in payload
-		if ( ! $batch_id ) {
-			global $wpdb;
-			$batches = $wpdb->get_results(
-				'SELECT b.*, c.name as class_name, c.total_fee as class_fee
-				FROM ' . cmp_table( 'batches' ) . ' b
-				LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id
-				ORDER BY b.id DESC'
+		// Validate batch fee matches payment amount
+		$effective_batch_fee = (float) cmp_get_batch_effective_fee( $batch );
+		if ( $effective_batch_fee > 0 && abs( $effective_batch_fee - (float) $amount ) >= 0.01 ) {
+			return rest_ensure_response(
+				array(
+					'success' => true,
+					'message' => sprintf( 'Payment ignored: Payment amount (%.2f) does not match batch fee (%.2f).', $amount, $effective_batch_fee ),
+				)
 			);
-
-			if ( ! empty( $batches ) ) {
-				$possible_title = self::first_non_empty( array( $payment['description'] ?? '', $meta['form_name'] ?? '', $meta['page_title'] ?? '', $meta['batch_name'] ?? '', $meta['title'] ?? '' ) );
-
-				if ( '' !== $possible_title ) {
-					foreach ( $batches as $b ) {
-						if ( false !== stripos( $b->batch_name, $possible_title ) || false !== stripos( $possible_title, $b->batch_name ) ) {
-							$batch    = $b;
-							$batch_id = (int) $b->id;
-							$class_id = (int) $b->class_id;
-							break;
-						}
-					}
-				}
-
-				if ( ! $batch_id && $amount > 0 ) {
-					foreach ( $batches as $b ) {
-						$b_fee = (float) ( ! empty( $b->batch_fee ) ? $b->batch_fee : $b->class_fee );
-						if ( abs( $b_fee - (float) $amount ) < 0.01 ) {
-							$batch    = $b;
-							$batch_id = (int) $b->id;
-							$class_id = (int) $b->class_id;
-							break;
-						}
-					}
-				}
-
-				if ( ! $batch_id ) {
-					$batch    = $batches[0];
-					$batch_id = (int) $batch->id;
-					$class_id = (int) $batch->class_id;
-				}
-			}
 		}
 
 		if ( '' === $name && '' !== $email ) {

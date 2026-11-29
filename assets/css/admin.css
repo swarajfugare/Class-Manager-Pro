@@ -2889,6 +2889,14 @@ form.cmp-loading::after {
 		text-align: center !important;
 	}
 
+	/* Action Cards Grid - Full width 1-column on mobile so long action text never clips */
+	.cmp-action-grid {
+		display: grid !important;
+		grid-template-columns: 1fr !important;
+		gap: 10px !important;
+		margin: 12px 0 !important;
+	}
+
 	/* KPI Cards Grid - 2 per row for high density, clean mobile viewing */
 	.cmp-cards,
 	.cmp-cards-6,
@@ -2896,8 +2904,7 @@ form.cmp-loading::after {
 	.cmp-cards-3,
 	.cmp-batch-cards-styled,
 	.cmp-batch-cards-pro,
-	.cmp-executive-kpi-grid,
-	.cmp-action-grid {
+	.cmp-executive-kpi-grid {
 		display: grid !important;
 		grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
 		gap: 10px !important;
@@ -2912,22 +2919,41 @@ form.cmp-loading::after {
 		border-radius: 8px !important;
 		box-sizing: border-box !important;
 		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03) !important;
+		overflow: visible !important;
+		min-width: 0 !important;
+		min-height: auto !important;
+		height: auto !important;
+		word-wrap: break-word !important;
+		overflow-wrap: break-word !important;
 	}
 
 	.cmp-card span,
 	.cmp-kpi-title,
-	.cmp-stat-label {
+	.cmp-stat-label,
+	.cmp-action-card span,
+	.cmp-action-card small {
 		font-size: 12px !important;
 		font-weight: 600 !important;
 		color: #64748b !important;
+		white-space: normal !important;
+		word-break: break-word !important;
+		overflow-wrap: break-word !important;
+		line-height: 1.35 !important;
+		display: block !important;
 	}
 
 	.cmp-card strong,
 	.cmp-kpi-value,
-	.cmp-stat-value {
-		font-size: 19px !important;
+	.cmp-stat-value,
+	.cmp-action-card strong {
+		font-size: clamp(16px, 4.2vw, 21px) !important;
 		font-weight: 800 !important;
 		margin-top: 4px !important;
+		white-space: normal !important;
+		word-break: break-all !important;
+		overflow-wrap: anywhere !important;
+		line-height: 1.25 !important;
+		display: block !important;
 	}
 
 	/* Batch Info Strip - 2 column grid */
@@ -2940,12 +2966,14 @@ form.cmp-loading::after {
 		background: #ffffff !important;
 		border: 1px solid #e2e8f0 !important;
 		margin-bottom: 14px !important;
+		overflow: visible !important;
 	}
 
 	.cmp-info-strip-item {
 		display: flex !important;
 		flex-direction: column !important;
 		gap: 2px !important;
+		min-width: 0 !important;
 	}
 
 	.cmp-info-strip-item span {
@@ -2953,12 +2981,15 @@ form.cmp-loading::after {
 		font-weight: 600 !important;
 		text-transform: uppercase !important;
 		color: #64748b !important;
+		white-space: normal !important;
 	}
 
 	.cmp-info-strip-item strong {
 		font-size: 13px !important;
 		color: #0f172a !important;
 		word-break: break-all !important;
+		overflow-wrap: anywhere !important;
+		line-height: 1.3 !important;
 	}
 
 	/* Batch Sub-Navigation Tabs (Enrolled Students, Attendance, Expenses, etc.) */
@@ -3131,10 +3162,15 @@ form.cmp-loading::after {
 		grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
 	}
 
+	.cmp-batch-info-strip {
+		grid-template-columns: 1fr !important;
+	}
+
 	.cmp-card strong,
 	.cmp-kpi-value,
-	.cmp-stat-value {
-		font-size: 18px !important;
+	.cmp-stat-value,
+	.cmp-action-card strong {
+		font-size: clamp(15px, 4vw, 19px) !important;
 	}
 }
 

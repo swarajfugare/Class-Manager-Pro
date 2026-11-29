@@ -1117,7 +1117,7 @@ function cmp_get_students_with_pending_fees( $limit = 10 ) {
 			FROM ' . cmp_table( 'students' ) . ' s
 			LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = s.class_id
 			LEFT JOIN ' . cmp_table( 'batches' ) . ' b ON b.id = s.batch_id
-			WHERE s.total_fee > s.paid_fee
+			WHERE s.batch_id > 0 AND s.total_fee > s.paid_fee
 			ORDER BY ( s.total_fee - s.paid_fee ) DESC, s.created_at DESC
 			LIMIT %d',
 			$limit
@@ -1172,6 +1172,14 @@ function cmp_get_course_demand_heatmap( $limit = 10 ) {
 function cmp_get_student_payment_status( $student ) {
 	$total_fee = isset( $student->total_fee ) ? (float) $student->total_fee : 0;
 	$paid_fee  = isset( $student->paid_fee ) ? (float) $student->paid_fee : 0;
+	$batch_id  = isset( $student->batch_id ) ? (int) $student->batch_id : 0;
+
+	if ( $batch_id <= 0 && $paid_fee <= 0 ) {
+		return array(
+			'key'   => 'unassigned',
+			'label' => __( 'No Batch', 'class-manager-pro' ),
+		);
+	}
 
 	if ( cmp_is_pending_payment_student( $student ) ) {
 		return array(
@@ -5693,7 +5701,7 @@ function cmp_update_student( $id, $data ) {
 			'city_normalized' => '' !== $city_data['normalized'] ? $city_data['normalized'] : ( $student && isset( $student->city_normalized ) ? $student->city_normalized : '' ),
 			'class_id'  => $class_id,
 			'batch_id'  => $batch_id,
-			'total_fee' => '' !== (string) cmp_field( $data, 'total_fee', '' ) ? cmp_money_value( cmp_field( $data, 'total_fee', 0 ) ) : ( $student ? (float) $student->total_fee : 0 ),
+			'total_fee' => '' !== (string) cmp_field( $data, 'total_fee', '' ) ? cmp_money_value( cmp_field( $data, 'total_fee', 0 ) ) : ( ( $student && (float) $student->total_fee > 0 ) ? (float) $student->total_fee : cmp_get_batch_effective_fee( $batch ) ),
 			'paid_fee'  => '' !== (string) cmp_field( $data, 'paid_fee', '' ) ? cmp_money_value( cmp_field( $data, 'paid_fee', 0 ) ) : ( $student ? (float) $student->paid_fee : 0 ),
 			'status'    => cmp_clean_enum( cmp_field( $data, 'status', 'active' ), cmp_student_statuses(), 'active' ),
 			'notes'     => sanitize_textarea_field( '' !== (string) cmp_field( $data, 'notes', '' ) ? cmp_field( $data, 'notes' ) : ( $student ? $student->notes : '' ) ),
@@ -7186,13 +7194,20 @@ function cmp_get_dashboard_metrics( $range = 'month' ) {
 			$bounds['end']
 		)
 	);
+	// Auto-repair any unassigned student records so unassigned leads never inflate pending fees
+	$wpdb->query(
+		'UPDATE ' . cmp_table( 'students' ) . '
+		SET total_fee = paid_fee
+		WHERE (batch_id = 0 OR batch_id IS NULL) AND total_fee > paid_fee'
+	);
+
 	$student_aggregates = $wpdb->get_row(
 		'SELECT 
 			COUNT(*) AS total_students,
 			COALESCE(SUM(paid_fee), 0) AS total_paid_fee,
-			COALESCE(SUM(total_fee), 0) AS total_fee,
-			COALESCE(SUM(GREATEST(total_fee - paid_fee, 0)), 0) AS pending_fees,
-			COALESCE(SUM(CASE WHEN GREATEST(total_fee - paid_fee, 0) > 0 THEN 1 ELSE 0 END), 0) AS pending_students,
+			COALESCE(SUM(CASE WHEN batch_id > 0 THEN total_fee ELSE paid_fee END), 0) AS total_fee,
+			COALESCE(SUM(CASE WHEN batch_id > 0 THEN GREATEST(total_fee - paid_fee, 0) ELSE 0 END), 0) AS pending_fees,
+			COALESCE(SUM(CASE WHEN batch_id > 0 AND GREATEST(total_fee - paid_fee, 0) > 0 THEN 1 ELSE 0 END), 0) AS pending_students,
 			COALESCE(SUM(CASE WHEN status = \'completed\' THEN 1 ELSE 0 END), 0) AS completed_students,
 			COALESCE(SUM(CASE WHEN status = \'active\' THEN 1 ELSE 0 END), 0) AS active_students
 		FROM ' . cmp_table( 'students' )
@@ -7468,19 +7483,23 @@ function cmp_get_dashboard_snapshot( $range = 'month' ) {
  * @return array
  */
 function cmp_get_student_overview_metrics() {
-	$cached = get_transient( 'cmp_student_overview_metrics' );
-	if ( false !== $cached && is_array( $cached ) ) {
-		return $cached;
-	}
+	delete_transient( 'cmp_student_overview_metrics' );
 
 	global $wpdb;
+
+	// Repair unassigned student total_fee so unassigned rows never show false pending balance
+	$wpdb->query(
+		'UPDATE ' . cmp_table( 'students' ) . '
+		SET total_fee = paid_fee
+		WHERE (batch_id = 0 OR batch_id IS NULL) AND total_fee > paid_fee'
+	);
 
 	$row = $wpdb->get_row(
 		'SELECT 
 			COUNT(*) AS total_students,
 			COALESCE(SUM(CASE WHEN status = \'active\' THEN 1 ELSE 0 END), 0) AS active_students,
 			COALESCE(SUM(CASE WHEN status = \'completed\' THEN 1 ELSE 0 END), 0) AS completed_students,
-			COALESCE(SUM(GREATEST(total_fee - paid_fee, 0)), 0) AS pending_fee
+			COALESCE(SUM(CASE WHEN batch_id > 0 THEN GREATEST(total_fee - paid_fee, 0) ELSE 0 END), 0) AS pending_fee
 		FROM ' . cmp_table( 'students' )
 	);
 
@@ -8356,7 +8375,7 @@ function cmp_render_student_rows( $students_or_filters = array() ) {
 	}
 
 	foreach ( $students as $student ) {
-		$remaining      = max( 0, (float) $student->total_fee - (float) $student->paid_fee );
+		$remaining      = ( ! empty( $student->batch_id ) && (int) $student->batch_id > 0 ) ? max( 0, (float) $student->total_fee - (float) $student->paid_fee ) : 0;
 		$payment_status = cmp_get_student_payment_status( $student );
 		$batch_label    = cmp_get_student_batch_label( $student );
 		$view_url       = cmp_admin_url( 'cmp-students', array( 'action' => 'view', 'id' => (int) $student->id ) );
@@ -15790,7 +15809,7 @@ function cmp_upsert_unassigned_import_student( $student_data, $batch = null, $sy
 			'email'      => $email,
 			'class_id'   => $class_id,
 			'batch_id'   => 0,
-			'total_fee'  => $default_fee,
+			'total_fee'  => 0,
 			'paid_fee'   => 0,
 			'status'     => $status,
 			'notes'      => $notes,

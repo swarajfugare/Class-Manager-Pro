@@ -514,10 +514,16 @@ function cmp_render_settings_page() {
 				<div class="cmp-panel-header">
 					<div>
 						<h2><?php esc_html_e( 'Admin Activity Logs', 'class-manager-pro' ); ?></h2>
-						<p class="cmp-muted"><?php esc_html_e( 'Review recent actions performed by administrators.', 'class-manager-pro' ); ?></p>
+						<p class="cmp-muted"><?php esc_html_e( 'Review recent actions performed by administrators, with Undo & Redo options.', 'class-manager-pro' ); ?></p>
 					</div>
 					<a class="button" href="<?php echo esc_url( $admin_logs_export_url ); ?>"><?php esc_html_e( 'Export CSV', 'class-manager-pro' ); ?></a>
 				</div>
+
+				<?php
+				if ( function_exists( 'cmp_render_last_admin_activity_banner' ) ) {
+					cmp_render_last_admin_activity_banner();
+				}
+				?>
 
 				<div class="cmp-log-container">
 					<table class="widefat striped">
@@ -527,11 +533,12 @@ function cmp_render_settings_page() {
 								<th><?php esc_html_e( 'Admin', 'class-manager-pro' ); ?></th>
 								<th><?php esc_html_e( 'Action', 'class-manager-pro' ); ?></th>
 								<th><?php esc_html_e( 'Details', 'class-manager-pro' ); ?></th>
+								<th><?php esc_html_e( 'Quick Actions', 'class-manager-pro' ); ?></th>
 							</tr>
 						</thead>
 						<tbody>
 							<?php if ( empty( $admin_logs ) ) : ?>
-								<tr><td colspan="4"><?php esc_html_e( 'No admin activity recorded yet.', 'class-manager-pro' ); ?></td></tr>
+								<tr><td colspan="5"><?php esc_html_e( 'No admin activity recorded yet.', 'class-manager-pro' ); ?></td></tr>
 							<?php else : ?>
 								<?php foreach ( $admin_logs as $log ) : ?>
 									<tr>
@@ -539,6 +546,13 @@ function cmp_render_settings_page() {
 										<td><?php echo esc_html( $log->admin_name ? $log->admin_name : __( 'System', 'class-manager-pro' ) ); ?></td>
 										<td><?php echo esc_html( cmp_get_admin_log_action_label( $log->action ) ); ?></td>
 										<td><?php echo esc_html( $log->message ? $log->message : sprintf( __( '%1$s #%2$d', 'class-manager-pro' ), ucfirst( $log->object_type ), (int) $log->object_id ) ); ?></td>
+										<td>
+											<?php
+											if ( function_exists( 'cmp_render_admin_log_row_actions' ) ) {
+												cmp_render_admin_log_row_actions( $log );
+											}
+											?>
+										</td>
 									</tr>
 								<?php endforeach; ?>
 							<?php endif; ?>

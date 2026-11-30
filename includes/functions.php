@@ -19,6 +19,8 @@ add_action( 'admin_post_cmp_save_payment', 'cmp_handle_save_payment' );
 add_action( 'admin_post_cmp_delete_payment', 'cmp_handle_delete_payment' );
 add_action( 'admin_post_cmp_restore_payment', 'cmp_handle_restore_payment' );
 add_action( 'admin_post_cmp_force_delete_payment', 'cmp_handle_force_delete_payment' );
+add_action( 'admin_post_cmp_undo_admin_action', 'cmp_handle_undo_admin_action' );
+add_action( 'admin_post_cmp_redo_admin_action', 'cmp_handle_redo_admin_action' );
 add_action( 'admin_post_cmp_save_settings', 'cmp_handle_save_settings' );
 add_action( 'admin_post_cmp_save_smartcertify_settings', 'cmp_handle_save_smartcertify_settings' );
 add_action( 'admin_post_cmp_generate_batch_certificates_again', 'cmp_handle_generate_batch_certificates_again' );
@@ -955,20 +957,22 @@ function cmp_payment_batch_sql( $payment_alias = 'p', $student_alias = 's' ) {
  */
 function cmp_get_admin_log_action_label( $action ) {
 	$labels = array(
-		'add_class'      => __( 'Add Class', 'class-manager-pro' ),
-		'edit_class'     => __( 'Edit Class', 'class-manager-pro' ),
-		'delete_class'   => __( 'Delete Class', 'class-manager-pro' ),
-		'add_batch'      => __( 'Add Batch', 'class-manager-pro' ),
-		'edit_batch'     => __( 'Edit Batch', 'class-manager-pro' ),
-		'delete_batch'   => __( 'Delete Batch', 'class-manager-pro' ),
-		'add_student'    => __( 'Add Student', 'class-manager-pro' ),
-		'edit_student'   => __( 'Edit Student', 'class-manager-pro' ),
-		'delete_student' => __( 'Delete Student', 'class-manager-pro' ),
-		'add_payment'    => __( 'Payment Added', 'class-manager-pro' ),
-		'edit_payment'   => __( 'Payment Updated', 'class-manager-pro' ),
-		'delete_payment' => __( 'Payment Moved to Trash', 'class-manager-pro' ),
-		'restore_payment' => __( 'Payment Restored', 'class-manager-pro' ),
+		'add_class'            => __( 'Add Class', 'class-manager-pro' ),
+		'edit_class'           => __( 'Edit Class', 'class-manager-pro' ),
+		'delete_class'         => __( 'Delete Class', 'class-manager-pro' ),
+		'add_batch'            => __( 'Add Batch', 'class-manager-pro' ),
+		'edit_batch'           => __( 'Edit Batch', 'class-manager-pro' ),
+		'delete_batch'         => __( 'Delete Batch', 'class-manager-pro' ),
+		'add_student'          => __( 'Add Student', 'class-manager-pro' ),
+		'edit_student'         => __( 'Edit Student', 'class-manager-pro' ),
+		'delete_student'       => __( 'Delete Student', 'class-manager-pro' ),
+		'add_payment'          => __( 'Payment Added', 'class-manager-pro' ),
+		'edit_payment'         => __( 'Payment Updated', 'class-manager-pro' ),
+		'delete_payment'       => __( 'Payment Moved to Trash', 'class-manager-pro' ),
+		'restore_payment'      => __( 'Payment Restored', 'class-manager-pro' ),
 		'force_delete_payment' => __( 'Payment Permanently Deleted', 'class-manager-pro' ),
+		'undo_action'          => __( 'Undo Action', 'class-manager-pro' ),
+		'redo_action'          => __( 'Redo Action', 'class-manager-pro' ),
 	);
 
 	$action = sanitize_key( $action );
@@ -1001,6 +1005,489 @@ function cmp_get_admin_logs( $limit = 10 ) {
 	}
 
 	return $wpdb->get_results( $sql );
+}
+
+/**
+ * Retrieves a single admin activity log entry by ID.
+ *
+ * @param int $log_id Log ID.
+ * @return object|null
+ */
+function cmp_get_admin_log( $log_id ) {
+	global $wpdb;
+	$log_id = absint( $log_id );
+	if ( ! $log_id ) {
+		return null;
+	}
+	return $wpdb->get_row(
+		$wpdb->prepare(
+			'SELECT l.id, l.user_id, l.action, l.object_type, l.object_id, l.message, l.created_at,
+			u.display_name AS admin_name
+			FROM ' . cmp_table( 'admin_logs' ) . ' l
+			LEFT JOIN ' . $wpdb->users . ' u ON u.ID = l.user_id
+			WHERE l.id = %d',
+			$log_id
+		)
+	);
+}
+
+/**
+ * Gets the current undo/redo state of an admin log entry.
+ *
+ * @param int $log_id Log ID.
+ * @return string 'active' or 'undone'
+ */
+function cmp_get_admin_log_state( $log_id ) {
+	$states = get_option( 'cmp_admin_log_action_states', array() );
+	if ( ! is_array( $states ) ) {
+		$states = array();
+	}
+	return isset( $states[ (int) $log_id ] ) ? (string) $states[ (int) $log_id ] : 'active';
+}
+
+/**
+ * Sets the undo/redo state of an admin log entry.
+ *
+ * @param int    $log_id Log ID.
+ * @param string $state 'active' or 'undone'
+ * @return void
+ */
+function cmp_set_admin_log_state( $log_id, $state ) {
+	$states = get_option( 'cmp_admin_log_action_states', array() );
+	if ( ! is_array( $states ) ) {
+		$states = array();
+	}
+	$states[ (int) $log_id ] = sanitize_key( $state );
+	if ( count( $states ) > 250 ) {
+		$states = array_slice( $states, -200, 200, true );
+	}
+	update_option( 'cmp_admin_log_action_states', $states, false );
+}
+
+/**
+ * Determines whether an admin log entry can be undone.
+ *
+ * @param object $log Admin log row.
+ * @return bool
+ */
+function cmp_can_undo_admin_action( $log ) {
+	if ( ! $log || empty( $log->id ) || empty( $log->action ) ) {
+		return false;
+	}
+
+	$action = sanitize_key( $log->action );
+	if ( in_array( $action, array( 'undo_action', 'redo_action' ), true ) ) {
+		return false;
+	}
+
+	$state = cmp_get_admin_log_state( (int) $log->id );
+	if ( 'undone' === $state ) {
+		return false;
+	}
+
+	$object_id = (int) $log->object_id;
+	if ( ! $object_id ) {
+		return false;
+	}
+
+	switch ( $action ) {
+		case 'delete_payment':
+			$payment = cmp_get_payment( $object_id, 'trash' );
+			return ! empty( $payment );
+
+		case 'add_payment':
+		case 'restore_payment':
+			$payment = cmp_get_payment( $object_id, 'active' );
+			return ! empty( $payment );
+
+		case 'complete_batch':
+		case 'toggle_batch_status':
+			$batch = cmp_get_batch( $object_id );
+			return ! empty( $batch );
+
+		case 'add_expense':
+			global $wpdb;
+			$exp = $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . cmp_table( 'expenses' ) . ' WHERE id = %d', $object_id ) );
+			return ! empty( $exp );
+
+		default:
+			return false;
+	}
+}
+
+/**
+ * Determines whether an admin log entry can be redone.
+ *
+ * @param object $log Admin log row.
+ * @return bool
+ */
+function cmp_can_redo_admin_action( $log ) {
+	if ( ! $log || empty( $log->id ) || empty( $log->action ) ) {
+		return false;
+	}
+
+	$action = sanitize_key( $log->action );
+	if ( in_array( $action, array( 'undo_action', 'redo_action' ), true ) ) {
+		return false;
+	}
+
+	$state     = cmp_get_admin_log_state( (int) $log->id );
+	$object_id = (int) $log->object_id;
+	if ( ! $object_id ) {
+		return false;
+	}
+
+	if ( 'undone' === $state ) {
+		return true;
+	}
+
+	switch ( $action ) {
+		case 'delete_payment':
+			$payment = cmp_get_payment( $object_id, 'active' );
+			return ! empty( $payment );
+
+		case 'add_payment':
+		case 'restore_payment':
+			$payment = cmp_get_payment( $object_id, 'trash' );
+			return ! empty( $payment );
+
+		default:
+			return false;
+	}
+}
+
+/**
+ * Performs undo for a given admin activity log.
+ *
+ * @param int $log_id Log ID.
+ * @return array|WP_Error
+ */
+function cmp_perform_undo_admin_action( $log_id ) {
+	$log = cmp_get_admin_log( $log_id );
+	if ( ! $log ) {
+		return new WP_Error( 'cmp_log_not_found', __( 'Activity log entry not found.', 'class-manager-pro' ) );
+	}
+
+	global $wpdb;
+	$action    = sanitize_key( $log->action );
+	$object_id = (int) $log->object_id;
+	$msg       = '';
+
+	switch ( $action ) {
+		case 'delete_payment':
+			$payment = cmp_get_payment( $object_id, 'trash' );
+			if ( ! $payment ) {
+				$payment = cmp_get_payment( $object_id, 'all' );
+			}
+			if ( ! $payment ) {
+				return new WP_Error( 'cmp_payment_not_found', __( 'Payment record not found.', 'class-manager-pro' ) );
+			}
+			$result = cmp_restore_payment( $object_id );
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+			$msg = sprintf( __( 'Undid payment deletion: Payment #%d restored.', 'class-manager-pro' ), $object_id );
+			break;
+
+		case 'add_payment':
+		case 'restore_payment':
+			$payment = cmp_get_payment( $object_id, 'active' );
+			if ( ! $payment ) {
+				return new WP_Error( 'cmp_payment_not_found', __( 'Active payment record not found to undo.', 'class-manager-pro' ) );
+			}
+			$result = cmp_delete_payment( $object_id );
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+			$msg = sprintf( __( 'Undid payment: Payment #%d moved to Trash.', 'class-manager-pro' ), $object_id );
+			break;
+
+		case 'complete_batch':
+		case 'toggle_batch_status':
+			$batch = cmp_get_batch( $object_id );
+			if ( ! $batch ) {
+				return new WP_Error( 'cmp_batch_not_found', __( 'Batch not found.', 'class-manager-pro' ) );
+			}
+			$new_status = 'completed' === $batch->status ? 'active' : 'completed';
+			$wpdb->update(
+				cmp_table( 'batches' ),
+				array( 'status' => $new_status ),
+				array( 'id' => $object_id ),
+				array( '%s' ),
+				array( '%d' )
+			);
+			$msg = sprintf( __( 'Undid batch status change: Batch "%1$s" is now %2$s.', 'class-manager-pro' ), $batch->batch_name, ucfirst( $new_status ) );
+			break;
+
+		case 'add_expense':
+			$result = cmp_delete_expense( $object_id );
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+			$msg = sprintf( __( 'Undid expense addition: Expense #%d removed.', 'class-manager-pro' ), $object_id );
+			break;
+
+		default:
+			return new WP_Error( 'cmp_undo_unsupported', sprintf( __( 'Undo is not supported for action "%s".', 'class-manager-pro' ), $action ) );
+	}
+
+	cmp_set_admin_log_state( $log_id, 'undone' );
+	cmp_log_admin_action( 'undo_action', $log->object_type, $object_id, $msg );
+
+	return array( 'success' => true, 'message' => $msg );
+}
+
+/**
+ * Performs redo for a given admin activity log.
+ *
+ * @param int $log_id Log ID.
+ * @return array|WP_Error
+ */
+function cmp_perform_redo_admin_action( $log_id ) {
+	$log = cmp_get_admin_log( $log_id );
+	if ( ! $log ) {
+		return new WP_Error( 'cmp_log_not_found', __( 'Activity log entry not found.', 'class-manager-pro' ) );
+	}
+
+	global $wpdb;
+	$action    = sanitize_key( $log->action );
+	$object_id = (int) $log->object_id;
+	$msg       = '';
+
+	switch ( $action ) {
+		case 'delete_payment':
+			$payment = cmp_get_payment( $object_id, 'active' );
+			if ( ! $payment ) {
+				return new WP_Error( 'cmp_payment_not_found', __( 'Active payment record not found to delete.', 'class-manager-pro' ) );
+			}
+			$result = cmp_delete_payment( $object_id );
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+			$msg = sprintf( __( 'Redid payment deletion: Payment #%d moved back to Trash.', 'class-manager-pro' ), $object_id );
+			break;
+
+		case 'add_payment':
+		case 'restore_payment':
+			$payment = cmp_get_payment( $object_id, 'trash' );
+			if ( ! $payment ) {
+				return new WP_Error( 'cmp_payment_not_found', __( 'Payment in trash not found to restore.', 'class-manager-pro' ) );
+			}
+			$result = cmp_restore_payment( $object_id );
+			if ( is_wp_error( $result ) ) {
+				return $result;
+			}
+			$msg = sprintf( __( 'Redid payment restore: Payment #%d restored.', 'class-manager-pro' ), $object_id );
+			break;
+
+		case 'complete_batch':
+		case 'toggle_batch_status':
+			$batch = cmp_get_batch( $object_id );
+			if ( ! $batch ) {
+				return new WP_Error( 'cmp_batch_not_found', __( 'Batch not found.', 'class-manager-pro' ) );
+			}
+			$new_status = 'completed' === $batch->status ? 'active' : 'completed';
+			$wpdb->update(
+				cmp_table( 'batches' ),
+				array( 'status' => $new_status ),
+				array( 'id' => $object_id ),
+				array( '%s' ),
+				array( '%d' )
+			);
+			$msg = sprintf( __( 'Redid batch status change: Batch "%1$s" is now %2$s.', 'class-manager-pro' ), $batch->batch_name, ucfirst( $new_status ) );
+			break;
+
+		default:
+			return new WP_Error( 'cmp_redo_unsupported', sprintf( __( 'Redo is not supported for action "%s".', 'class-manager-pro' ), $action ) );
+	}
+
+	cmp_set_admin_log_state( $log_id, 'active' );
+	cmp_log_admin_action( 'redo_action', $log->object_type, $object_id, $msg );
+
+	return array( 'success' => true, 'message' => $msg );
+}
+
+/**
+ * Handles admin post request to undo an admin action.
+ *
+ * @return void
+ */
+function cmp_handle_undo_admin_action() {
+	cmp_require_manage_options();
+	$log_id = absint( cmp_field( $_POST, 'log_id', 0 ) );
+	check_admin_referer( 'cmp_undo_admin_action_' . $log_id );
+
+	$return_url  = ! empty( $_POST['return_url'] ) ? esc_url_raw( wp_unslash( $_POST['return_url'] ) ) : '';
+	$return_page = sanitize_key( cmp_field( $_POST, 'return_page', 'cmp-settings' ) );
+
+	$result  = cmp_perform_undo_admin_action( $log_id );
+	$message = is_wp_error( $result ) ? $result->get_error_message() : $result['message'];
+	$type    = is_wp_error( $result ) ? 'error' : 'success';
+
+	if ( ! empty( $return_url ) && wp_validate_redirect( $return_url ) ) {
+		$redirect_to = add_query_arg(
+			array(
+				'cmp_notice'      => rawurlencode( $message ),
+				'cmp_notice_type' => $type,
+			),
+			$return_url
+		);
+		wp_safe_redirect( $redirect_to );
+		exit;
+	}
+
+	cmp_redirect( $return_page, $message, $type, array( 'tab' => 'logs' ) );
+}
+
+/**
+ * Handles admin post request to redo an admin action.
+ *
+ * @return void
+ */
+function cmp_handle_redo_admin_action() {
+	cmp_require_manage_options();
+	$log_id = absint( cmp_field( $_POST, 'log_id', 0 ) );
+	check_admin_referer( 'cmp_redo_admin_action_' . $log_id );
+
+	$return_url  = ! empty( $_POST['return_url'] ) ? esc_url_raw( wp_unslash( $_POST['return_url'] ) ) : '';
+	$return_page = sanitize_key( cmp_field( $_POST, 'return_page', 'cmp-settings' ) );
+
+	$result  = cmp_perform_redo_admin_action( $log_id );
+	$message = is_wp_error( $result ) ? $result->get_error_message() : $result['message'];
+	$type    = is_wp_error( $result ) ? 'error' : 'success';
+
+	if ( ! empty( $return_url ) && wp_validate_redirect( $return_url ) ) {
+		$redirect_to = add_query_arg(
+			array(
+				'cmp_notice'      => rawurlencode( $message ),
+				'cmp_notice_type' => $type,
+			),
+			$return_url
+		);
+		wp_safe_redirect( $redirect_to );
+		exit;
+	}
+
+	cmp_redirect( $return_page, $message, $type, array( 'tab' => 'logs' ) );
+}
+
+/**
+ * Renders the prominent "Last Activity by Admin" banner with Undo & Redo buttons.
+ *
+ * @param object|null $custom_log Optional explicit log row.
+ * @return void
+ */
+function cmp_render_last_admin_activity_banner( $custom_log = null ) {
+	$latest_log = $custom_log ? $custom_log : null;
+	if ( ! $latest_log ) {
+		$recent_logs = cmp_get_admin_logs( 6 );
+		if ( ! empty( $recent_logs ) ) {
+			foreach ( $recent_logs as $rl ) {
+				if ( ! in_array( $rl->action, array( 'undo_action', 'redo_action' ), true ) ) {
+					$latest_log = $rl;
+					break;
+				}
+			}
+			if ( ! $latest_log ) {
+				$latest_log = $recent_logs[0];
+			}
+		}
+	}
+
+	if ( ! $latest_log ) {
+		return;
+	}
+
+	$log_id       = (int) $latest_log->id;
+	$can_undo     = cmp_can_undo_admin_action( $latest_log );
+	$can_redo     = cmp_can_redo_admin_action( $latest_log );
+	$state        = cmp_get_admin_log_state( $log_id );
+	$action_label = cmp_get_admin_log_action_label( $latest_log->action );
+	$time_ago     = human_time_diff( strtotime( $latest_log->created_at ), current_time( 'timestamp' ) ) . ' ' . __( 'ago', 'class-manager-pro' );
+	$admin_name   = $latest_log->admin_name ? $latest_log->admin_name : __( 'Admin', 'class-manager-pro' );
+	$current_url  = esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) );
+	?>
+	<div class="cmp-panel cmp-latest-admin-activity-bar" style="background:#ffffff; border:1px solid #e2e8f0; border-left:4px solid #3b82f6; border-radius:8px; padding:12px 18px; margin:14px 0 18px 0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">
+		<div style="display:flex; align-items:center; gap:12px; min-width:240px; flex:1;">
+			<div style="width:38px; height:38px; border-radius:50%; background:#eff6ff; display:flex; align-items:center; justify-content:center; color:#2563eb; font-size:18px; flex-shrink:0;">
+				⚡
+			</div>
+			<div>
+				<div style="font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; color:#64748b; display:flex; align-items:center; gap:6px;">
+					<span><?php esc_html_e( 'Last Activity by Admin', 'class-manager-pro' ); ?></span>
+					<?php if ( 'undone' === $state ) : ?>
+						<span class="cmp-badge" style="background:#fef3c7; color:#92400e; font-size:10px; padding:2px 6px; border-radius:4px; font-weight:600;"><?php esc_html_e( 'Undone', 'class-manager-pro' ); ?></span>
+					<?php endif; ?>
+				</div>
+				<div style="font-size:13px; font-weight:600; color:#1e293b; margin-top:2px;">
+					<strong><?php echo esc_html( $action_label ); ?>:</strong>
+					<?php echo esc_html( $latest_log->message ? $latest_log->message : sprintf( __( '%1$s #%2$d', 'class-manager-pro' ), ucfirst( $latest_log->object_type ), (int) $latest_log->object_id ) ); ?>
+				</div>
+				<div style="font-size:11px; color:#94a3b8; margin-top:2px;">
+					<?php echo esc_html( sprintf( __( 'by %1$s • %2$s (%3$s)', 'class-manager-pro' ), $admin_name, $time_ago, $latest_log->created_at ) ); ?>
+				</div>
+			</div>
+		</div>
+
+		<div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline;margin:0;">
+				<input type="hidden" name="action" value="cmp_undo_admin_action">
+				<input type="hidden" name="log_id" value="<?php echo esc_attr( $log_id ); ?>">
+				<input type="hidden" name="return_url" value="<?php echo esc_attr( $current_url ); ?>">
+				<?php wp_nonce_field( 'cmp_undo_admin_action_' . $log_id ); ?>
+				<button type="submit" class="button button-secondary" <?php disabled( ! $can_undo ); ?> style="font-weight:600; color:<?php echo $can_undo ? '#2563eb' : '#94a3b8'; ?>; display:inline-flex; align-items:center; gap:4px;" title="<?php esc_attr_e( 'Undo this admin action', 'class-manager-pro' ); ?>">
+					↶ <?php esc_html_e( 'Undo', 'class-manager-pro' ); ?>
+				</button>
+			</form>
+
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline;margin:0;">
+				<input type="hidden" name="action" value="cmp_redo_admin_action">
+				<input type="hidden" name="log_id" value="<?php echo esc_attr( $log_id ); ?>">
+				<input type="hidden" name="return_url" value="<?php echo esc_attr( $current_url ); ?>">
+				<?php wp_nonce_field( 'cmp_redo_admin_action_' . $log_id ); ?>
+				<button type="submit" class="button button-secondary" <?php disabled( ! $can_redo ); ?> style="font-weight:600; color:<?php echo $can_redo ? '#059669' : '#94a3b8'; ?>; display:inline-flex; align-items:center; gap:4px;" title="<?php esc_attr_e( 'Redo this admin action', 'class-manager-pro' ); ?>">
+					↷ <?php esc_html_e( 'Redo', 'class-manager-pro' ); ?>
+				</button>
+			</form>
+		</div>
+	</div>
+	<?php
+}
+
+/**
+ * Renders quick Undo/Redo action buttons inside an activity log table row.
+ *
+ * @param object $log Admin log row.
+ * @return void
+ */
+function cmp_render_admin_log_row_actions( $log ) {
+	$log_id      = (int) $log->id;
+	$can_undo    = cmp_can_undo_admin_action( $log );
+	$can_redo    = cmp_can_redo_admin_action( $log );
+	$current_url = esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) );
+	?>
+	<div style="display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap;">
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline;margin:0;">
+			<input type="hidden" name="action" value="cmp_undo_admin_action">
+			<input type="hidden" name="log_id" value="<?php echo esc_attr( $log_id ); ?>">
+			<input type="hidden" name="return_url" value="<?php echo esc_attr( $current_url ); ?>">
+			<?php wp_nonce_field( 'cmp_undo_admin_action_' . $log_id ); ?>
+			<button type="submit" class="button button-small" <?php disabled( ! $can_undo ); ?> style="padding:2px 8px; font-size:12px; font-weight:600; color:<?php echo $can_undo ? '#2563eb' : '#94a3b8'; ?>;" title="<?php esc_attr_e( 'Undo this action', 'class-manager-pro' ); ?>">
+				↶ <?php esc_html_e( 'Undo', 'class-manager-pro' ); ?>
+			</button>
+		</form>
+
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline;margin:0;">
+			<input type="hidden" name="action" value="cmp_redo_admin_action">
+			<input type="hidden" name="log_id" value="<?php echo esc_attr( $log_id ); ?>">
+			<input type="hidden" name="return_url" value="<?php echo esc_attr( $current_url ); ?>">
+			<?php wp_nonce_field( 'cmp_redo_admin_action_' . $log_id ); ?>
+			<button type="submit" class="button button-small" <?php disabled( ! $can_redo ); ?> style="padding:2px 8px; font-size:12px; font-weight:600; color:<?php echo $can_redo ? '#059669' : '#94a3b8'; ?>;" title="<?php esc_attr_e( 'Redo this action', 'class-manager-pro' ); ?>">
+				↷ <?php esc_html_e( 'Redo', 'class-manager-pro' ); ?>
+			</button>
+		</form>
+	</div>
+	<?php
 }
 
 /**

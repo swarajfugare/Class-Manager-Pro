@@ -97,6 +97,12 @@ function cmp_render_dashboard_page() {
 			</div>
 		<?php endif; ?>
 
+		<?php
+		if ( function_exists( 'cmp_render_last_admin_activity_banner' ) ) {
+			cmp_render_last_admin_activity_banner();
+		}
+		?>
+
 		<section class="cmp-action-board">
 			<div class="cmp-panel-header">
 				<div>

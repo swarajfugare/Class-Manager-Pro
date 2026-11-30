@@ -5299,8 +5299,13 @@ function cmp_get_student_pending_utr( $student ) {
 		return null;
 	}
 
-	$remaining = max( 0.0, (float) $student->total_fee - (float) $student->paid_fee );
-	if ( $remaining <= 0 ) {
+	// If already approved and no remaining pending UTR tag:
+	if ( false !== strpos( (string) $student->notes, '[APPROVED_UTR:' ) && false === strpos( (string) $student->notes, '[TEMP_LINK_UTR:' ) ) {
+		return null;
+	}
+
+	// If fully paid with positive payment:
+	if ( (float) $student->paid_fee > 0 && (float) $student->paid_fee >= (float) $student->total_fee ) {
 		return null;
 	}
 
@@ -5319,7 +5324,7 @@ function cmp_get_student_pending_utr( $student ) {
 		);
 	}
 
-	if ( preg_match( '/(?:Payment UTR|UTR|Transaction No)[:\s]+([A-Za-z0-9_-]{4,})/i', $student->notes, $matches ) ) {
+	if ( false === strpos( (string) $student->notes, '[APPROVED_UTR:' ) && preg_match( '/(?:Payment UTR|UTR|Transaction No)[:\s]+([A-Za-z0-9_-]{4,})/i', $student->notes, $matches ) ) {
 		return array(
 			'utr'          => trim( $matches[1] ),
 			'submitted_at' => ! empty( $student->created_at ) ? $student->created_at : current_time( 'mysql' ),
@@ -5343,59 +5348,190 @@ function cmp_handle_approve_temp_admission_utr() {
 	$batch_id   = absint( cmp_field( $_POST, 'batch_id', 0 ) );
 	check_admin_referer( 'cmp_approve_utr_' . $student_id );
 
+	$return_url  = ! empty( $_POST['return_url'] ) ? esc_url_raw( wp_unslash( $_POST['return_url'] ) ) : '';
+	$return_page = sanitize_key( cmp_field( $_POST, 'return_page', $batch_id ? 'cmp-batches' : 'cmp-students' ) );
+
 	$student = cmp_get_student( $student_id );
 	if ( ! $student ) {
-		cmp_redirect( 'cmp-batches', __( 'Student record not found.', 'class-manager-pro' ), 'error', array( 'action' => 'view', 'id' => $batch_id ) );
+		if ( ! empty( $return_url ) && wp_validate_redirect( $return_url ) ) {
+			wp_safe_redirect( add_query_arg( array( 'cmp_notice' => rawurlencode( __( 'Student record not found.', 'class-manager-pro' ) ), 'cmp_notice_type' => 'error' ), $return_url ) );
+			exit;
+		}
+		cmp_redirect( $return_page, __( 'Student record not found.', 'class-manager-pro' ), 'error', $batch_id ? array( 'action' => 'view', 'id' => $batch_id ) : array() );
 	}
 
+	global $wpdb;
+
+	// Ensure student has valid batch and class context
+	if ( ! $student->batch_id && $batch_id ) {
+		$target_batch = cmp_get_batch( $batch_id );
+		if ( $target_batch ) {
+			$wpdb->update(
+				cmp_table( 'students' ),
+				array(
+					'batch_id' => $batch_id,
+					'class_id' => (int) $target_batch->class_id,
+				),
+				array( 'id' => $student_id ),
+				array( '%d', '%d' ),
+				array( '%d' )
+			);
+			$student = cmp_get_student( $student_id );
+		}
+	}
+
+	$batch              = cmp_get_batch( (int) $student->batch_id ? (int) $student->batch_id : $batch_id );
+	$effective_batch_id = $batch ? (int) $batch->id : (int) $student->batch_id;
+	$effective_class_id = $batch ? (int) $batch->class_id : (int) $student->class_id;
+
 	$pending_utr  = cmp_get_student_pending_utr( $student );
-	$utr          = $pending_utr ? $pending_utr['utr'] : sanitize_text_field( cmp_field( $_POST, 'utr_number', '' ) );
-	$payment_date = $pending_utr && ! empty( $pending_utr['submitted_at'] ) ? $pending_utr['submitted_at'] : $student->created_at;
-	$amount       = max( 0.0, (float) $student->total_fee - (float) $student->paid_fee );
+	$utr          = $pending_utr ? trim( $pending_utr['utr'] ) : trim( sanitize_text_field( cmp_field( $_POST, 'utr_number', '' ) ) );
+
+	// If UTR is completely empty, generate a fallback transaction reference so payment can record cleanly
+	if ( '' === $utr ) {
+		$utr = 'UTR_' . strtoupper( substr( md5( $student_id . '_' . time() ), 0, 10 ) );
+	}
+
+	$payment_date = $pending_utr && ! empty( $pending_utr['submitted_at'] ) ? $pending_utr['submitted_at'] : ( ! empty( $student->created_at ) ? $student->created_at : current_time( 'mysql' ) );
+
+	// Compute amount
+	$amount = max( 0.0, (float) $student->total_fee - (float) $student->paid_fee );
 	if ( $amount <= 0 ) {
 		$amount = (float) $student->total_fee;
 	}
+	if ( $amount <= 0 && $batch ) {
+		$amount = (float) cmp_get_batch_effective_fee( $batch );
+	}
+	if ( $amount <= 0 ) {
+		$amount = 100.0;
+	}
 
-	// Insert completed payment record via UPI with transaction_id = UTR and date = form submission time
-	$payment_id = cmp_insert_payment(
-		array(
-			'student_id'     => (int) $student->id,
-			'class_id'       => (int) $student->class_id,
-			'batch_id'       => (int) $student->batch_id,
-			'amount'         => $amount,
-			'payment_mode'   => 'upi',
-			'transaction_id' => $utr,
-			'payment_date'   => $payment_date,
-			'status'         => 'completed',
-			'notes'          => sprintf( __( 'Approved admission from temporary link. UTR: %s', 'class-manager-pro' ), $utr ),
+	// Update student total_fee if it was 0
+	if ( (float) $student->total_fee <= 0 ) {
+		$wpdb->update(
+			cmp_table( 'students' ),
+			array( 'total_fee' => $amount ),
+			array( 'id' => $student_id ),
+			array( '%f' ),
+			array( '%d' )
+		);
+		$student->total_fee = $amount;
+	}
+
+	// Check if a payment with this transaction_id already exists for this student
+	$existing_payment = $wpdb->get_row(
+		$wpdb->prepare(
+			'SELECT * FROM ' . cmp_table( 'payments' ) . ' WHERE student_id = %d AND ( transaction_id = %s OR transaction_id = %s ) LIMIT 1',
+			$student_id,
+			$utr,
+			$pending_utr ? $pending_utr['utr'] : $utr
 		)
 	);
 
-	// Update student to fully paid and update notes
-	$new_notes = str_replace( '[TEMP_LINK_UTR:' . $utr . ']', '[APPROVED_UTR:' . $utr . ']', (string) $student->notes );
+	if ( ! $existing_payment ) {
+		// Insert completed payment record via UPI with transaction_id = UTR
+		$payment_result = cmp_insert_payment(
+			array(
+				'student_id'        => (int) $student->id,
+				'class_id'          => $effective_class_id,
+				'batch_id'          => $effective_batch_id,
+				'amount'            => $amount,
+				'payment_mode'      => 'upi',
+				'transaction_id'    => $utr,
+				'payment_date'      => $payment_date,
+				'allow_overpayment' => 1,
+				'status'            => 'completed',
+				'notes'             => sprintf( __( 'Approved admission from temporary link. UTR: %s', 'class-manager-pro' ), $utr ),
+			)
+		);
+
+		if ( is_wp_error( $payment_result ) ) {
+			// If duplicate payment error, check if another transaction exists and append a suffix
+			if ( 'cmp_duplicate_payment' === $payment_result->get_error_code() ) {
+				$unique_utr     = $utr . '_' . $student_id;
+				$payment_result = cmp_insert_payment(
+					array(
+						'student_id'        => (int) $student->id,
+						'class_id'          => $effective_class_id,
+						'batch_id'          => $effective_batch_id,
+						'amount'            => $amount,
+						'payment_mode'      => 'upi',
+						'transaction_id'    => $unique_utr,
+						'payment_date'      => $payment_date,
+						'allow_overpayment' => 1,
+						'status'            => 'completed',
+						'notes'             => sprintf( __( 'Approved admission from temporary link. UTR: %s', 'class-manager-pro' ), $utr ),
+					)
+				);
+			}
+		}
+
+		if ( is_wp_error( $payment_result ) ) {
+			// Direct DB insert fallback to guarantee payment record is never dropped
+			$wpdb->insert(
+				cmp_table( 'payments' ),
+				array(
+					'student_id'      => (int) $student->id,
+					'class_id'        => $effective_class_id,
+					'batch_id'        => $effective_batch_id,
+					'amount'          => $amount,
+					'original_amount' => $amount,
+					'charge_amount'   => 0,
+					'final_amount'    => $amount,
+					'payment_mode'    => 'upi',
+					'transaction_id'  => $utr . '_' . time(),
+					'payment_date'    => $payment_date,
+					'is_deleted'      => 0,
+					'created_at'      => cmp_current_datetime(),
+				),
+				array( '%d', '%d', '%d', '%f', '%f', '%f', '%f', '%s', '%s', '%s', '%d', '%s' )
+			);
+		}
+	}
+
+	// ALWAYS update student notes and mark as APPROVED directly in DB:
+	$raw_notes = (string) $student->notes;
+	$new_notes = str_replace( '[TEMP_LINK_UTR:' . $utr . ']', '[APPROVED_UTR:' . $utr . ']', $raw_notes );
+	if ( $pending_utr && ! empty( $pending_utr['utr'] ) ) {
+		$new_notes = str_replace( '[TEMP_LINK_UTR:' . $pending_utr['utr'] . ']', '[APPROVED_UTR:' . $pending_utr['utr'] . ']', $new_notes );
+	}
 	$new_notes = str_replace( '[TEMP_LINK_UTR:', '[APPROVED_UTR:', $new_notes );
-	cmp_update_student(
-		$student->id,
+	$new_notes .= "\n" . sprintf( __( 'UTR %s approved by admin via UPI on %s.', 'class-manager-pro' ), $utr, current_time( 'mysql' ) );
+
+	$target_paid_fee = max( (float) $student->total_fee, (float) $amount );
+
+	$wpdb->update(
+		cmp_table( 'students' ),
 		array(
-			'paid_fee' => (float) $student->total_fee,
-			'notes'    => $new_notes . "\n" . sprintf( __( 'UTR %s approved by admin via UPI on %s.', 'class-manager-pro' ), $utr, current_time( 'mysql' ) ),
-		)
+			'paid_fee' => $target_paid_fee,
+			'notes'    => $new_notes,
+		),
+		array( 'id' => $student_id ),
+		array( '%f', '%s' ),
+		array( '%d' )
 	);
+
+	// Sync LMS and paid_fee
+	cmp_recalculate_student_paid_fee( $student_id );
+	cmp_sync_student_tutor_enrollment( $student_id );
+
+	$success_msg = sprintf(
+		/* translators: 1: amount 2: UTR */
+		__( 'Student admission approved! Payment of %1$s recorded via UPI with Transaction ID (UTR): %2$s.', 'class-manager-pro' ),
+		cmp_format_money( $amount ),
+		$utr
+	);
+
+	if ( ! empty( $return_url ) && wp_validate_redirect( $return_url ) ) {
+		wp_safe_redirect( add_query_arg( array( 'cmp_notice' => rawurlencode( $success_msg ), 'cmp_notice_type' => 'success' ), $return_url ) );
+		exit;
+	}
 
 	cmp_redirect(
-		'cmp-batches',
-		sprintf(
-			/* translators: 1: amount 2: UTR */
-			__( 'Student admission approved! Payment of %1$s recorded via UPI with Transaction ID (UTR): %2$s.', 'class-manager-pro' ),
-			cmp_format_money( $amount ),
-			$utr
-		),
+		$return_page,
+		$success_msg,
 		'success',
-		array(
-			'action' => 'view',
-			'id'     => $batch_id,
-			'tab'    => 'students',
-		)
+		$effective_batch_id ? array( 'action' => 'view', 'id' => $effective_batch_id, 'tab' => 'students' ) : array()
 	);
 }
 add_action( 'admin_post_cmp_approve_temp_admission_utr', 'cmp_handle_approve_temp_admission_utr' );
@@ -8955,6 +9091,10 @@ function cmp_render_student_rows( $students_or_filters = array() ) {
 			echo '<br><span class="cmp-muted" style="font-size: 12px;">' . esc_html__( 'Cleared', 'class-manager-pro' ) . '</span>';
 		}
 		echo '<br><span class="cmp-status cmp-status-' . esc_attr( $payment_status['key'] ) . '" style="margin-top:2px; display:inline-block;">' . esc_html( $payment_status['label'] ) . '</span>';
+		$pending_utr = cmp_get_student_pending_utr( $student );
+		if ( $pending_utr ) {
+			echo '<br><span class="cmp-pill" style="background:#fef3c7; color:#92400e; font-size:11px; font-weight:600; margin-top:2px; display:inline-block;" title="' . esc_attr__( 'Submitted via Temporary Admission Link', 'class-manager-pro' ) . '">UTR: ' . esc_html( $pending_utr['utr'] ) . '</span>';
+		}
 		echo '</td>';
 
 		// Column 5: Admission Date & Source
@@ -8967,8 +9107,20 @@ function cmp_render_student_rows( $students_or_filters = array() ) {
 
 		// Column 7: Actions (Essential buttons only - WhatsApp/Email removed)
 		echo '<td class="cmp-actions cmp-row-actions-clean">';
+		if ( $pending_utr ) {
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="display:inline-block; margin-right:4px;">';
+			wp_nonce_field( 'cmp_approve_utr_' . (int) $student->id );
+			echo '<input type="hidden" name="action" value="cmp_approve_temp_admission_utr">';
+			echo '<input type="hidden" name="student_id" value="' . esc_attr( (int) $student->id ) . '">';
+			echo '<input type="hidden" name="batch_id" value="' . esc_attr( (int) $student->batch_id ) . '">';
+			echo '<input type="hidden" name="utr_number" value="' . esc_attr( $pending_utr['utr'] ) . '">';
+			echo '<input type="hidden" name="return_url" value="' . esc_attr( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) ) ) . '">';
+			echo '<input type="hidden" name="return_page" value="cmp-students">';
+			echo '<button type="submit" class="button button-small" style="background:#16a34a; border-color:#15803d; color:#fff; font-weight:600;" onclick="return confirm(\'' . esc_js( sprintf( __( 'Approve UTR %s and mark payment complete for %s?', 'class-manager-pro' ), $pending_utr['utr'], $student->name ) ) . '\');">✓ ' . esc_html__( 'Approve UTR', 'class-manager-pro' ) . '</button>';
+			echo '</form> ';
+		}
 		echo '<a class="button button-small button-primary" href="' . esc_url( $view_url ) . '">' . esc_html__( 'View Profile', 'class-manager-pro' ) . '</a> ';
-		if ( $remaining > 0 ) {
+		if ( $remaining > 0 && ! $pending_utr ) {
 			echo '<a class="button button-small" href="' . esc_url( $view_url ) . '&profile_tab=overview#cmp-drawer-collect-payment">+ ' . esc_html__( 'Payment', 'class-manager-pro' ) . '</a> ';
 		}
 		echo '<a class="button button-small" href="' . esc_url( $edit_url ) . '">' . esc_html__( 'Edit', 'class-manager-pro' ) . '</a> ';

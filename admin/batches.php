@@ -484,8 +484,10 @@ function cmp_render_batch_students_tab( $batch ) {
 											<input type="hidden" name="student_id" value="<?php echo esc_attr( (int) $student->id ); ?>">
 											<input type="hidden" name="batch_id" value="<?php echo esc_attr( (int) $batch->id ); ?>">
 											<input type="hidden" name="utr_number" value="<?php echo esc_attr( $pending_utr['utr'] ); ?>">
+											<input type="hidden" name="return_url" value="<?php echo esc_attr( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) ) ); ?>">
+											<input type="hidden" name="return_page" value="cmp-batches">
 											<?php wp_nonce_field( 'cmp_approve_utr_' . (int) $student->id ); ?>
-											<button type="submit" class="button button-small button-primary" style="background:#008a20;border-color:#00731a;color:#fff;" title="<?php echo esc_attr( sprintf( __( 'Approve UTR: %s (UPI)', 'class-manager-pro' ), $pending_utr['utr'] ) ); ?>">
+											<button type="submit" class="button button-small button-primary" style="background:#008a20;border-color:#00731a;color:#fff;font-weight:600;" onclick="return confirm('<?php echo esc_js( sprintf( __( 'Approve UTR %s and mark payment complete for %s?', 'class-manager-pro' ), $pending_utr['utr'], $student->name ) ); ?>');" title="<?php echo esc_attr( sprintf( __( 'Approve UTR: %s (UPI)', 'class-manager-pro' ), $pending_utr['utr'] ) ); ?>">
 												✓ <?php esc_html_e( 'Approve UTR', 'class-manager-pro' ); ?>
 											</button>
 										</form>

@@ -215,6 +215,31 @@ function cmp_render_student_profile_workspace( $student_id ) {
 			<?php endif; ?>
 		</div>
 
+		<?php
+		$pending_utr = cmp_get_student_pending_utr( $student );
+		if ( $pending_utr ) : ?>
+			<div class="notice notice-warning cmp-alert-banner" style="background:#fffbeb; border-left:4px solid #f59e0b; padding:12px 16px; margin:16px 0; border-radius:6px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+				<div>
+					<strong style="color:#b45309; font-size:14px;">💳 <?php esc_html_e( 'Pending Admission Payment (UTR Verification)', 'class-manager-pro' ); ?></strong>
+					<p style="margin:4px 0 0; color:#92400e; font-size:13px;">
+						<?php echo esc_html( sprintf( __( 'Student submitted UTR: %1$s via temporary admission link on %2$s. Total Due: %3$s.', 'class-manager-pro' ), $pending_utr['utr'], ! empty( $pending_utr['submitted_at'] ) ? date_i18n( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), strtotime( $pending_utr['submitted_at'] ) ) : '—', cmp_format_money( $current_pending > 0 ? $current_pending : $student->total_fee ) ) ); ?>
+					</p>
+				</div>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="margin:0;">
+					<input type="hidden" name="action" value="cmp_approve_temp_admission_utr">
+					<input type="hidden" name="student_id" value="<?php echo esc_attr( (int) $student->id ); ?>">
+					<input type="hidden" name="batch_id" value="<?php echo esc_attr( (int) $student->batch_id ); ?>">
+					<input type="hidden" name="utr_number" value="<?php echo esc_attr( $pending_utr['utr'] ); ?>">
+					<input type="hidden" name="return_url" value="<?php echo esc_attr( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) ) ); ?>">
+					<input type="hidden" name="return_page" value="cmp-students">
+					<?php wp_nonce_field( 'cmp_approve_utr_' . (int) $student->id ); ?>
+					<button type="submit" class="button button-primary" style="background:#16a34a; border-color:#15803d; font-size:13px; font-weight:600; padding:4px 14px;" onclick="return confirm('<?php echo esc_js( sprintf( __( 'Approve UTR %s and mark payment complete for %s?', 'class-manager-pro' ), $pending_utr['utr'], $student->name ) ); ?>');">
+						✓ <?php esc_html_e( 'Approve UTR & Mark Paid', 'class-manager-pro' ); ?>
+					</button>
+				</form>
+			</div>
+		<?php endif; ?>
+
 		<!-- Hero Section -->
 		<div class="cmp-student-profile-hero">
 			<div class="cmp-student-hero-main">
@@ -248,6 +273,20 @@ function cmp_render_student_profile_workspace( $student_id ) {
 			</div>
 
 			<div class="cmp-student-hero-actions">
+				<?php if ( $pending_utr ) : ?>
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline-block; margin:0;">
+						<input type="hidden" name="action" value="cmp_approve_temp_admission_utr">
+						<input type="hidden" name="student_id" value="<?php echo esc_attr( (int) $student->id ); ?>">
+						<input type="hidden" name="batch_id" value="<?php echo esc_attr( (int) $student->batch_id ); ?>">
+						<input type="hidden" name="utr_number" value="<?php echo esc_attr( $pending_utr['utr'] ); ?>">
+						<input type="hidden" name="return_url" value="<?php echo esc_attr( esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) ) ); ?>">
+						<input type="hidden" name="return_page" value="cmp-students">
+						<?php wp_nonce_field( 'cmp_approve_utr_' . (int) $student->id ); ?>
+						<button type="submit" class="button button-primary" style="background:#16a34a; border-color:#15803d; font-weight:600;" onclick="return confirm('<?php echo esc_js( sprintf( __( 'Approve UTR %s and mark payment complete for %s?', 'class-manager-pro' ), $pending_utr['utr'], $student->name ) ); ?>');">
+							✓ <?php esc_html_e( 'Approve UTR', 'class-manager-pro' ); ?>
+						</button>
+					</form>
+				<?php endif; ?>
 				<?php if ( (float) $summary['total_pending'] > 0 ) : ?>
 					<button type="button" class="button button-primary" data-cmp-drawer-toggle="#cmp-drawer-collect-payment">
 						+ <?php esc_html_e( 'Collect Payment', 'class-manager-pro' ); ?>

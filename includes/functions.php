@@ -11726,11 +11726,52 @@ function cmp_extract_all_razorpay_references( $payment = array(), $payment_link 
 }
 
 /**
+ * Retrieves and caches the title of a Razorpay Payment Page by its ID.
+ *
+ * @param string $page_id Razorpay Page ID (e.g. 'pl_U4jCX48MEIqznM').
+ * @return string Page title or empty string.
+ */
+function cmp_get_cached_razorpay_page_title( $page_id ) {
+	$page_id = sanitize_text_field( (string) $page_id );
+	if ( '' === $page_id ) {
+		return '';
+	}
+
+	$cache_key = 'cmp_rzp_pg_title_' . md5( $page_id );
+	$title     = get_transient( $cache_key );
+	if ( false !== $title && is_string( $title ) ) {
+		return $title;
+	}
+
+	// Fetch from Razorpay API payment_pages
+	$rzp_pages = cmp_razorpay_api_get( 'payment_pages', array( 'count' => 100 ) );
+	if ( ! is_wp_error( $rzp_pages ) && isset( $rzp_pages['items'] ) && is_array( $rzp_pages['items'] ) ) {
+		foreach ( $rzp_pages['items'] as $rp ) {
+			if ( ! empty( $rp['id'] ) && ! empty( $rp['title'] ) ) {
+				$rp_id    = sanitize_text_field( $rp['id'] );
+				$rp_title = sanitize_text_field( $rp['title'] );
+				set_transient( 'cmp_rzp_pg_title_' . md5( $rp_id ), $rp_title, DAY_IN_SECONDS );
+				if ( 0 === strcasecmp( $rp_id, $page_id ) ) {
+					$title = $rp_title;
+				}
+			}
+		}
+	}
+
+	if ( empty( $title ) ) {
+		set_transient( $cache_key, '', 300 );
+		return '';
+	}
+
+	return $title;
+}
+
+/**
  * Determines whether a Razorpay payment belongs to a specific Payment Page ID, reference, or title.
  *
- * @param array  $payment Razorpay payment entity.
- * @param string $target_reference Page ID, link ID, URL, or slug (e.g. 'pl_TtZ3AHnvOHwHw2').
- * @param string $target_title Optional page or batch title (e.g. 'Ready Rangoli Class').
+ * @param array        $payment Razorpay payment entity.
+ * @param string       $target_reference Page ID, link ID, URL, or slug (e.g. 'pl_TtZ3AHnvOHwHw2').
+ * @param array|string $target_title Optional page, class, or batch title(s).
  * @return bool
  */
 function cmp_payment_matches_reference_or_title( $payment, $target_reference = '', $target_title = '' ) {
@@ -11739,9 +11780,19 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 	}
 
 	$target_reference = trim( (string) $target_reference );
-	$target_title     = trim( (string) $target_title );
+	$target_titles    = array();
 
-	if ( '' === $target_reference && '' === $target_title ) {
+	if ( is_array( $target_title ) ) {
+		foreach ( $target_title as $tt ) {
+			if ( is_scalar( $tt ) && '' !== trim( (string) $tt ) ) {
+				$target_titles[] = trim( (string) $tt );
+			}
+		}
+	} elseif ( is_scalar( $target_title ) && '' !== trim( (string) $target_title ) ) {
+		$target_titles[] = trim( (string) $target_title );
+	}
+
+	if ( '' === $target_reference && empty( $target_titles ) ) {
 		return false;
 	}
 
@@ -11789,10 +11840,12 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 				}
 			}
 
-			if ( '' !== $target_title && strlen( $target_title ) >= 4 ) {
-				$is_title_key = in_array( strtolower( (string) $note_key ), array( 'form_name', 'page_name', 'payment_page_name', 'class_name', 'batch_name', 'title', 'course' ), true );
-				if ( ( $is_title_key || strlen( $val_str ) >= 8 ) && ( false !== stripos( $val_str, $target_title ) || false !== stripos( $target_title, $val_str ) ) ) {
-					return true;
+			foreach ( $target_titles as $tt ) {
+				if ( strlen( $tt ) >= 3 ) {
+					$is_title_key = in_array( strtolower( (string) $note_key ), array( 'form_name', 'page_name', 'payment_page_name', 'class_name', 'batch_name', 'title', 'course' ), true );
+					if ( ( $is_title_key || strlen( $val_str ) >= 6 ) && ( false !== stripos( $val_str, $tt ) || false !== stripos( $tt, $val_str ) ) ) {
+						return true;
+					}
 				}
 			}
 		}
@@ -11818,8 +11871,10 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 			}
 		}
 
-		if ( '' !== $target_title && strlen( $target_title ) >= 4 && ( false !== stripos( $desc, $target_title ) || ( strlen( $desc ) >= 6 && false !== stripos( $target_title, $desc ) ) ) ) {
-			return true;
+		foreach ( $target_titles as $tt ) {
+			if ( strlen( $tt ) >= 3 && ( false !== stripos( $desc, $tt ) || ( strlen( $desc ) >= 5 && false !== stripos( $tt, $desc ) ) ) ) {
+				return true;
+			}
 		}
 	}
 
@@ -11840,8 +11895,10 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 		return true;
 	}
 
-	if ( '' !== $target_title && false !== stripos( $raw_json, $target_title ) ) {
-		return true;
+	foreach ( $target_titles as $tt ) {
+		if ( strlen( $tt ) >= 3 && false !== stripos( $raw_json, $tt ) ) {
+			return true;
+		}
 	}
 
 	return false;
@@ -11996,6 +12053,50 @@ function cmp_resolve_batch_from_razorpay_payment( $payment, $link_map = array() 
 
 	if ( $class_id && '' !== $batch_name ) {
 		return cmp_find_batch_by_name( $class_id, $batch_name );
+	}
+
+	global $wpdb;
+	$configured_batches = $wpdb->get_results(
+		'SELECT b.*, c.name AS class_name, c.total_fee AS class_total_fee,
+		        COALESCE(NULLIF(b.batch_fee, 0), c.total_fee, 0) AS effective_fee
+		FROM ' . cmp_table( 'batches' ) . ' b
+		LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id
+		WHERE ( b.razorpay_page_id IS NOT NULL AND b.razorpay_page_id <> "" )
+		   OR ( b.razorpay_link IS NOT NULL AND b.razorpay_link <> "" )
+		ORDER BY b.id DESC'
+	);
+
+	if ( ! empty( $configured_batches ) ) {
+		$amount_major   = cmp_razorpay_minor_to_major( isset( $payment['amount'] ) ? $payment['amount'] : 0 );
+		$possible_title = trim( (string) cmp_first_scalar_value( array( $payment['description'] ?? '', $meta['form_name'] ?? '', $meta['page_title'] ?? '', $meta['batch_name'] ?? '', $meta['title'] ?? '' ) ) );
+
+		foreach ( $configured_batches as $cb ) {
+			$cb_fee = (float) $cb->effective_fee;
+			if ( $cb_fee > 0 && $amount_major > 0 && abs( $cb_fee - $amount_major ) >= 0.01 ) {
+				continue;
+			}
+
+			$page_id      = ! empty( $cb->razorpay_page_id ) ? $cb->razorpay_page_id : $cb->razorpay_link;
+			$batch_titles = array_filter( array( $cb->batch_name, $cb->class_name, trim( (string) $cb->class_name . ' ' . (string) $cb->batch_name ) ) );
+			if ( function_exists( 'cmp_get_cached_razorpay_page_title' ) ) {
+				$cached_title = cmp_get_cached_razorpay_page_title( $page_id );
+				if ( ! empty( $cached_title ) ) {
+					$batch_titles[] = $cached_title;
+				}
+			}
+
+			if ( cmp_payment_matches_reference_or_title( $payment, $page_id, $batch_titles ) ) {
+				return $cb;
+			}
+
+			if ( '' !== $possible_title ) {
+				foreach ( $batch_titles as $bt ) {
+					if ( strlen( $bt ) >= 3 && ( false !== stripos( $bt, $possible_title ) || false !== stripos( $possible_title, $bt ) ) ) {
+						return $cb;
+					}
+				}
+			}
+		}
 	}
 
 	return null;
@@ -12257,7 +12358,7 @@ function cmp_clean_and_realign_batch_payments( $batch_id, $valid_payment_ids = a
 				if ( (int) $candidate_batch->id === $batch_id ) {
 					continue;
 				}
-				if ( ! empty( $candidate_batch->razorpay_page_id ) && cmp_payment_matches_reference_or_title( $rzp_pmt, $candidate_batch->razorpay_page_id, $candidate_batch->batch_name ) ) {
+				if ( ! empty( $candidate_batch->razorpay_page_id ) && cmp_payment_matches_reference_or_title( $rzp_pmt, $candidate_batch->razorpay_page_id, array( $candidate_batch->batch_name, $candidate_batch->class_name ) ) ) {
 					$target_batch = $candidate_batch;
 					break;
 				}
@@ -12289,38 +12390,8 @@ function cmp_clean_and_realign_batch_payments( $batch_id, $valid_payment_ids = a
 				);
 				cmp_sync_student_tutor_enrollment( (int) $pmt->student_id );
 			}
-		} else {
-			// Decouple from this batch to restore batch count integrity
-			$wpdb->update(
-				cmp_table( 'payments' ),
-				array( 'batch_id' => 0 ),
-				array( 'id' => (int) $pmt->id ),
-				array( '%d' ),
-				array( '%d' )
-			);
-
-			if ( ! empty( $pmt->student_id ) ) {
-				$other_pmts = (int) $wpdb->get_var(
-					$wpdb->prepare(
-						'SELECT COUNT(*) FROM ' . cmp_table( 'payments' ) . ' WHERE student_id = %d AND batch_id = %d AND id <> %d AND is_deleted = 0',
-						$pmt->student_id,
-						$batch_id,
-						$pmt->id
-					)
-				);
-				if ( 0 === $other_pmts ) {
-					$wpdb->update(
-						cmp_table( 'students' ),
-						array( 'batch_id' => 0 ),
-						array( 'id' => (int) $pmt->student_id ),
-						array( '%d' ),
-						array( '%d' )
-					);
-				}
-			}
+			++$realigned_count;
 		}
-
-		++$realigned_count;
 	}
 
 	return $realigned_count;
@@ -14220,11 +14291,6 @@ function cmp_sync_all_razorpay_payment_pages( $args = array() ) {
 	$pages_to_sync = array_values( array_unique( array_filter( $pages_to_sync ) ) );
 
 	foreach ( $pages_to_sync as $pp_id ) {
-		$pp_meta = cmp_get_razorpay_page_payment_import_metadata( $pp_id );
-		if ( is_wp_error( $pp_meta ) ) {
-			continue;
-		}
-
 		$matched_batch = null;
 		if ( $target_batch_id > 0 ) {
 			foreach ( $all_batches as $b ) {
@@ -14242,9 +14308,20 @@ function cmp_sync_all_razorpay_payment_pages( $args = array() ) {
 				}
 			}
 		}
+
+		$sync_page_title = '';
+		if ( $matched_batch ) {
+			$sync_page_title = ! empty( $matched_batch->class_name ) ? $matched_batch->class_name : $matched_batch->batch_name;
+		}
+
+		$pp_meta = cmp_get_razorpay_page_payment_import_metadata( $pp_id, $sync_page_title );
+		if ( is_wp_error( $pp_meta ) ) {
+			continue;
+		}
+
 		if ( ! $matched_batch && ! empty( $pp_meta['page_name'] ) ) {
 			foreach ( $all_batches as $b ) {
-				if ( false !== stripos( $b->batch_name, $pp_meta['page_name'] ) || false !== stripos( $pp_meta['page_name'], $b->batch_name ) ) {
+				if ( false !== stripos( $b->batch_name, $pp_meta['page_name'] ) || false !== stripos( $pp_meta['page_name'], $b->batch_name ) || ( ! empty( $b->class_name ) && ( false !== stripos( $b->class_name, $pp_meta['page_name'] ) || false !== stripos( $pp_meta['page_name'], $b->class_name ) ) ) ) {
 					$matched_batch = $b;
 					break;
 				}
@@ -14484,13 +14561,14 @@ function cmp_sync_all_razorpay_payment_pages( $args = array() ) {
 
 		// 3. Fallback matching across all batches using reference and title matching (e.g. "Ready Rangoli Class")
 		if ( ! $matched_batch ) {
+			$pmt_amount = cmp_razorpay_minor_to_major( isset( $payment['amount'] ) ? $payment['amount'] : 0 );
 			foreach ( $all_batches as $b ) {
-				// Batches configured with direct pl_ pages were already synced in Step 1.
-				// Do not match generic payments into them by title fallback!
-				if ( ! empty( $b->razorpay_page_id ) && 0 === stripos( $b->razorpay_page_id, 'pl_' ) ) {
+				$b_fee = (float) $b->effective_fee;
+				if ( $b_fee > 0 && $pmt_amount > 0 && abs( $b_fee - $pmt_amount ) >= 0.01 ) {
 					continue;
 				}
-				if ( cmp_payment_matches_reference_or_title( $payment, $b->razorpay_page_id, $b->batch_name ) ) {
+				$batch_titles = array_filter( array( $b->batch_name, $b->class_name, trim( (string) $b->class_name . ' ' . (string) $b->batch_name ) ) );
+				if ( cmp_payment_matches_reference_or_title( $payment, $b->razorpay_page_id, $batch_titles ) ) {
 					$matched_batch = $b;
 					break;
 				}

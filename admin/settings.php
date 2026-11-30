@@ -440,7 +440,7 @@ function cmp_render_settings_page() {
 							<td>
 								<label>
 									<input type="checkbox" id="cmp-smartcertify-enabled" name="smartcertify_integration_enabled" value="1" <?php checked( $smartcertify_status['enabled'], true ); ?>>
-									<strong><?php esc_html_e( 'Allow Class Manager Pro to automatically generate certificates when marking a batch as Complete', 'class-manager-pro' ); ?></strong>
+									<strong><?php esc_html_e( 'Allow Class Manager Pro to automatically assign certificate codes and enable On-Demand generation when marking a batch as Complete (saves disk storage)', 'class-manager-pro' ); ?></strong>
 								</label>
 							</td>
 						</tr>

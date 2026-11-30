@@ -417,8 +417,8 @@ function cmp_get_batch_certificate_records( $batch_id ) {
 			}
 		}
 
-		// Fallback code if generated
-		if ( empty( $code ) && ( $sc_cert || $cmp_cert ) ) {
+		// Fallback code if generated or batch is completed
+		if ( empty( $code ) && ( 'completed' === (string) $batch->status || $sc_cert || $cmp_cert || $sc_code ) ) {
 			$code = 'CMP-B' . $batch_id . '-S' . $st->id;
 		}
 
@@ -428,13 +428,17 @@ function cmp_get_batch_certificate_records( $batch_id ) {
 			$status_label = __( 'Downloaded', 'class-manager-pro' );
 			$downloaded_count++;
 			$generated_count++;
-		} elseif ( ! empty( $sc_cert ) || ! empty( $cmp_cert ) || ! empty( $generated_at ) ) {
+		} elseif ( ! empty( $pdf_url ) || ( ! empty( $sc_cert ) && ! empty( $sc_cert->serial ) ) || ( ! empty( $cmp_cert['status'] ) && 'generated' === $cmp_cert['status'] && ! empty( $pdf_url ) ) ) {
 			$status_key   = 'generated';
-			$status_label = __( 'Generated / Ready', 'class-manager-pro' );
+			$status_label = __( 'PDF Generated', 'class-manager-pro' );
 			$generated_count++;
+		} elseif ( ! empty( $code ) || ! empty( $sc_code ) || ! empty( $cmp_cert ) || 'completed' === (string) $batch->status ) {
+			$status_key   = 'code_ready';
+			$status_label = __( 'Code Assigned (On-Demand)', 'class-manager-pro' );
+			$code_ready_count++;
 		} else {
 			$status_key   = 'not_generated';
-			$status_label = __( 'Not Generated', 'class-manager-pro' );
+			$status_label = __( 'No Code Assigned', 'class-manager-pro' );
 			$pending_count++;
 		}
 
@@ -444,7 +448,7 @@ function cmp_get_batch_certificate_records( $batch_id ) {
 			$phone_full = strlen( $clean_phone ) === 10 ? '91' . $clean_phone : $clean_phone;
 			$share_msg  = sprintf(
 				/* translators: 1: student name 2: batch name 3: code */
-				__( 'Hello %1$s, your certificate for %2$s has been generated! Certificate Code: %3$s.', 'class-manager-pro' ),
+				__( 'Hello %1$s, your certificate for %2$s is ready! Your Certificate Code is: %3$s. You can generate and download your official certificate on demand by entering your mobile number or code on our certificate page.', 'class-manager-pro' ),
 				$st->name,
 				$batch->batch_name,
 				$code ? $code : '-'
@@ -476,29 +480,36 @@ function cmp_get_batch_certificate_records( $batch_id ) {
 		return array(
 			'records'          => $records,
 			'total_students'   => count( $students ),
+			'code_ready_count' => $code_ready_count,
 			'generated_count'  => $generated_count,
 			'downloaded_count' => $downloaded_count,
 			'pending_count'    => $pending_count,
+			'storage_saved'    => max( 0, count( $students ) - $generated_count ),
 		);
 	} catch ( Throwable $e ) {
 		return array(
 			'records'          => array(),
 			'total_students'   => 0,
+			'code_ready_count' => 0,
 			'generated_count'  => 0,
 			'downloaded_count' => 0,
 			'pending_count'    => 0,
+			'storage_saved'    => 0,
 		);
 	}
 }
 
 /**
- * Generates certificates for all students in a batch automatically or on-demand.
+ * Registers certificate codes for all students in a batch for on-demand generation.
+ * Generates PDF files only if $force is explicitly true; otherwise only registers codes
+ * so no storage is wasted until requested by the customer.
  *
- * @param int  $batch_id Batch ID.
- * @param bool $force    Force regeneration even if already generated.
+ * @param int  $batch_id       Batch ID.
+ * @param bool $force          Force immediate PDF generation in storage.
+ * @param bool $on_demand_only Only register codes, do not create PDF files in storage.
  * @return array Result summary.
  */
-function cmp_auto_generate_batch_certificates( $batch_id, $force = false ) {
+function cmp_auto_generate_batch_certificates( $batch_id, $force = false, $on_demand_only = true ) {
 	global $wpdb;
 
 	try {
@@ -578,18 +589,20 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false ) {
 		}
 	}
 
-	$generated_count = 0;
+	$registered_count = 0;
+	$generated_count  = 0;
 
 	foreach ( $students as $st ) {
 		$student_id = (int) $st->id;
 		$code       = 'CMP-B' . $batch_id . '-S' . $student_id;
 		$serial     = 'SC-' . strtoupper( substr( md5( $batch_id . '-' . $student_id . '-' . $st->name ), 0, 8 ) );
+		$pdf_url    = isset( $cmp_stored[ $student_id ]['pdf_url'] ) ? $cmp_stored[ $student_id ]['pdf_url'] : '';
 
 		// If SmartCertify is present, insert/ensure code in smartcertify_codes
 		if ( $has_sc && $sc_class_id && $sc_batch_id ) {
 			$existing_code = $wpdb->get_row(
 				$wpdb->prepare(
-					"SELECT id, code FROM $codes_table WHERE (batch_id = %d AND LOWER(TRIM(student_name)) = LOWER(TRIM(%s))) OR code = %s LIMIT 1",
+					"SELECT id, code, download_count FROM $codes_table WHERE (batch_id = %d AND LOWER(TRIM(student_name)) = LOWER(TRIM(%s))) OR code = %s LIMIT 1",
 					$sc_batch_id,
 					$st->name,
 					$code
@@ -610,7 +623,7 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false ) {
 						'status'            => 'active',
 						'download_count'    => 0,
 						'download_limit'    => 5,
-						'last_generated_at' => $now_mysql,
+						'last_generated_at' => null,
 						'created_at'        => $now_mysql,
 					),
 					array( '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s', '%s' )
@@ -619,8 +632,8 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false ) {
 				$code = $existing_code->code;
 			}
 
-			// If SmartCert_Service exists, issue official certificate
-			if ( class_exists( 'SmartCert_Service' ) ) {
+			// Only generate PDF in storage if explicit bulk PDF generation requested ($force = true and not on_demand_only)
+			if ( $force && ! $on_demand_only && class_exists( 'SmartCert_Service' ) ) {
 				$issue_res = SmartCert_Service::issue_certificate( array(
 					'class_id'      => $sc_class_id,
 					'batch_id'      => $sc_batch_id,
@@ -631,11 +644,22 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false ) {
 					'serial'        => $serial,
 					'generated_at'  => $now_mysql,
 				) );
-				if ( ! is_wp_error( $issue_res ) && is_array( $issue_res ) && ! empty( $issue_res['serial'] ) ) {
-					$serial = $issue_res['serial'];
+				if ( ! is_wp_error( $issue_res ) && is_array( $issue_res ) ) {
+					if ( ! empty( $issue_res['serial'] ) ) {
+						$serial = $issue_res['serial'];
+					}
+					if ( ! empty( $issue_res['pdf_url'] ) ) {
+						$pdf_url = $issue_res['pdf_url'];
+					} elseif ( ! empty( $issue_res['file_path'] ) ) {
+						$upload_dir = wp_upload_dir();
+						$pdf_url    = str_replace( $upload_dir['basedir'], $upload_dir['baseurl'], $issue_res['file_path'] );
+					}
+					$generated_count++;
 				}
 			}
 		}
+
+		$current_status = ! empty( $pdf_url ) ? 'generated' : ( isset( $cmp_stored[ $student_id ]['status'] ) && 'downloaded' === $cmp_stored[ $student_id ]['status'] ? 'downloaded' : 'code_ready' );
 
 		// Update CMP internal tracking
 		$cmp_stored[ $student_id ] = array(
@@ -643,16 +667,17 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false ) {
 			'student_name' => $st->name,
 			'code'         => $code,
 			'serial'       => $serial,
-			'generated_at' => $now_mysql,
-			'status'       => 'generated',
+			'assigned_at'  => $now_mysql,
+			'pdf_url'      => $pdf_url,
+			'status'       => $current_status,
 		);
 
-		$generated_count++;
+		$registered_count++;
 	}
 
 	update_option( 'cmp_batch_certs_' . $batch_id, $cmp_stored );
 
-	// Trigger SmartCertify batch completed hook
+	// Trigger SmartCertify batch completed hook with on_demand mode so it does NOT generate bulk PDFs
 	do_action(
 		'cmp_smartcertify_batch_completed',
 		array(
@@ -662,26 +687,34 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false ) {
 			'batch_name'    => $batch->batch_name,
 			'class_name'    => $batch->class_name,
 			'status'        => 'completed',
+			'mode'          => $on_demand_only ? 'on_demand' : 'bulk',
+			'auto_generate' => ! $on_demand_only,
 			'timestamp'     => $now_mysql,
 		)
 	);
 
+		$message = $force && ! $on_demand_only
+			? sprintf( __( 'Certificates successfully generated for %d students in batch "%s".', 'class-manager-pro' ), $generated_count, $batch->batch_name )
+			: sprintf( __( 'Certificate codes assigned for %d students in batch "%s". Ready for on-demand generation.', 'class-manager-pro' ), $registered_count, $batch->batch_name );
+
 		return array(
 			'success'   => true,
-			'message'   => sprintf( __( 'Certificates successfully generated for %d students in batch "%s".', 'class-manager-pro' ), $generated_count, $batch->batch_name ),
+			'message'   => $message,
 			'generated' => $generated_count,
+			'assigned'  => $registered_count,
 		);
 	} catch ( Throwable $e ) {
 		return array(
 			'success'   => false,
 			'message'   => $e->getMessage(),
 			'generated' => 0,
+			'assigned'  => 0,
 		);
 	}
 }
 
 /**
- * POST action handler to manually generate/regenerate certificates for all students in a batch.
+ * POST action handler to manually assign codes or regenerate certificates for all students in a batch.
  */
 function cmp_handle_generate_batch_certificates() {
 	if ( function_exists( 'cmp_require_manage_options' ) ) {
@@ -693,7 +726,10 @@ function cmp_handle_generate_batch_certificates() {
 	$batch_id = absint( cmp_field( $_POST, 'batch_id', 0 ) );
 	check_admin_referer( 'cmp_generate_batch_certificates_' . $batch_id );
 
-	$res = cmp_auto_generate_batch_certificates( $batch_id, true );
+	$mode      = isset( $_POST['generate_mode'] ) ? sanitize_key( $_POST['generate_mode'] ) : 'codes_only';
+	$force_pdf = 'bulk_pdf' === $mode;
+
+	$res = cmp_auto_generate_batch_certificates( $batch_id, $force_pdf, ! $force_pdf );
 
 	cmp_redirect(
 		'cmp-batches',
@@ -709,7 +745,7 @@ function cmp_handle_generate_batch_certificates() {
 add_action( 'admin_post_cmp_generate_batch_certificates', 'cmp_handle_generate_batch_certificates' );
 
 /**
- * POST action handler to generate certificate for a single student.
+ * POST action handler to generate certificate on demand for a single student.
  */
 function cmp_handle_generate_single_student_certificate() {
 	if ( function_exists( 'cmp_require_manage_options' ) ) {
@@ -732,6 +768,77 @@ function cmp_handle_generate_single_student_certificate() {
 	$now_mysql = current_time( 'mysql' );
 	$code      = 'CMP-B' . $batch_id . '-S' . $student_id;
 	$serial    = 'SC-' . strtoupper( substr( md5( $batch_id . '-' . $student_id . '-' . $student->name ), 0, 8 ) );
+	$pdf_url   = '';
+
+	global $wpdb;
+	$classes_table = $wpdb->prefix . 'smartcertify_classes';
+	$batches_table = $wpdb->prefix . 'smartcertify_batches';
+	$codes_table   = $wpdb->prefix . 'smartcertify_codes';
+	$has_sc        = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $codes_table ) ) ) === $codes_table;
+
+	if ( $has_sc ) {
+		// Ensure SmartCertify Class exists
+		$existing_sc_class = $wpdb->get_row( $wpdb->prepare( "SELECT id FROM $classes_table WHERE LOWER(TRIM(class_name)) = LOWER(TRIM(%s)) LIMIT 1", $batch->class_name ) );
+		$sc_class_id       = $existing_sc_class ? (int) $existing_sc_class->id : 0;
+		if ( ! $sc_class_id ) {
+			$wpdb->insert( $classes_table, array( 'class_name' => $batch->class_name, 'created_at' => $now_mysql ), array( '%s', '%s' ) );
+			$sc_class_id = (int) $wpdb->insert_id;
+		}
+
+		// Ensure SmartCertify Batch exists
+		$existing_sc_batch = $wpdb->get_row( $wpdb->prepare( "SELECT id FROM $batches_table WHERE class_id = %d AND LOWER(TRIM(batch_name)) = LOWER(TRIM(%s)) LIMIT 1", $sc_class_id, $batch->batch_name ) );
+		$sc_batch_id       = $existing_sc_batch ? (int) $existing_sc_batch->id : 0;
+		if ( ! $sc_batch_id ) {
+			$wpdb->insert( $batches_table, array( 'class_id' => $sc_class_id, 'batch_name' => $batch->batch_name, 'teacher_name' => cmp_get_teacher_label( (int) $batch->teacher_user_id ), 'is_active' => 1, 'created_at' => $now_mysql ), array( '%d', '%s', '%s', '%d', '%s' ) );
+			$sc_batch_id = (int) $wpdb->insert_id;
+		}
+
+		// Ensure code exists in smartcertify_codes
+		$existing_code = $wpdb->get_row( $wpdb->prepare( "SELECT id, code FROM $codes_table WHERE (batch_id = %d AND LOWER(TRIM(student_name)) = LOWER(TRIM(%s))) OR code = %s LIMIT 1", $sc_batch_id, $student->name, $code ) );
+		if ( ! $existing_code ) {
+			$wpdb->insert( $codes_table, array(
+				'class_id'          => $sc_class_id,
+				'batch_id'          => $sc_batch_id,
+				'class_name'        => $batch->class_name,
+				'code'              => $code,
+				'student_name'      => $student->name,
+				'student_email'     => $student->email ? $student->email : '',
+				'student_phone'     => $student->phone ? $student->phone : '',
+				'status'            => 'active',
+				'download_count'    => 0,
+				'download_limit'    => 5,
+				'last_generated_at' => $now_mysql,
+				'created_at'        => $now_mysql,
+			), array( '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s', '%s' ) );
+		} elseif ( $existing_code->code ) {
+			$code = $existing_code->code;
+		}
+
+		// Generate the single certificate on demand
+		if ( class_exists( 'SmartCert_Service' ) ) {
+			$issue_res = SmartCert_Service::issue_certificate( array(
+				'class_id'      => $sc_class_id,
+				'batch_id'      => $sc_batch_id,
+				'student_name'  => $student->name,
+				'student_email' => $student->email,
+				'student_phone' => $student->phone,
+				'code'          => $code,
+				'serial'        => $serial,
+				'generated_at'  => $now_mysql,
+			) );
+			if ( ! is_wp_error( $issue_res ) && is_array( $issue_res ) ) {
+				if ( ! empty( $issue_res['serial'] ) ) {
+					$serial = $issue_res['serial'];
+				}
+				if ( ! empty( $issue_res['pdf_url'] ) ) {
+					$pdf_url = $issue_res['pdf_url'];
+				} elseif ( ! empty( $issue_res['file_path'] ) ) {
+					$upload_dir = wp_upload_dir();
+					$pdf_url    = str_replace( $upload_dir['basedir'], $upload_dir['baseurl'], $issue_res['file_path'] );
+				}
+			}
+		}
+	}
 
 	$cmp_stored = get_option( 'cmp_batch_certs_' . $batch_id, array() );
 	if ( ! is_array( $cmp_stored ) ) {
@@ -744,14 +851,15 @@ function cmp_handle_generate_single_student_certificate() {
 		'code'         => $code,
 		'serial'       => $serial,
 		'generated_at' => $now_mysql,
-		'status'       => 'generated',
+		'pdf_url'      => $pdf_url,
+		'status'       => ! empty( $pdf_url ) ? 'generated' : 'code_ready',
 	);
 
 	update_option( 'cmp_batch_certs_' . $batch_id, $cmp_stored );
 
 	cmp_redirect(
 		'cmp-batches',
-		sprintf( __( 'Certificate generated successfully for "%s" (Code: %s).', 'class-manager-pro' ), $student->name, $code ),
+		sprintf( __( 'Certificate generated on demand for "%s" (Code: %s).', 'class-manager-pro' ), $student->name, $code ),
 		'success',
 		array(
 			'action' => 'view',
@@ -761,3 +869,112 @@ function cmp_handle_generate_single_student_certificate() {
 	);
 }
 add_action( 'admin_post_cmp_generate_single_student_certificate', 'cmp_handle_generate_single_student_certificate' );
+
+/**
+ * Public handler for on-demand student certificate generation and delivery.
+ * When a customer enters their phone number, email, or certificate code,
+ * this generates the certificate PDF on-the-fly and returns the download link.
+ */
+function cmp_handle_public_on_demand_certificate() {
+	$identifier = sanitize_text_field( cmp_field( $_POST, 'identifier', cmp_field( $_GET, 'identifier', cmp_field( $_POST, 'search', cmp_field( $_POST, 'phone', cmp_field( $_POST, 'code', '' ) ) ) ) ) );
+
+	if ( '' === $identifier ) {
+		wp_send_json_error( array( 'message' => __( 'Please enter your mobile number, email, or certificate code.', 'class-manager-pro' ) ) );
+	}
+
+	global $wpdb;
+	$clean_phone = preg_replace( '/\D+/', '', $identifier );
+	$codes_table = $wpdb->prefix . 'smartcertify_codes';
+	$has_sc      = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $codes_table ) ) ) === $codes_table;
+
+	$matched_code = null;
+
+	if ( $has_sc ) {
+		$sql = "SELECT * FROM $codes_table WHERE status = 'active' AND (code = %s OR LOWER(TRIM(student_name)) = LOWER(TRIM(%s)) OR LOWER(TRIM(student_email)) = LOWER(TRIM(%s))";
+		$params = array( $identifier, $identifier, strtolower( $identifier ) );
+		if ( strlen( $clean_phone ) >= 8 ) {
+			$sql .= " OR student_phone LIKE %s";
+			$params[] = '%' . $wpdb->esc_like( substr( $clean_phone, -10 ) ) . '%';
+		}
+		$sql .= ") ORDER BY id DESC LIMIT 1";
+
+		$matched_code = $wpdb->get_row( $wpdb->prepare( $sql, $params ) );
+	}
+
+	if ( ! $matched_code ) {
+		wp_send_json_error( array( 'message' => __( 'No active certificate found for the entered details. Please check your details or contact support.', 'class-manager-pro' ) ) );
+	}
+
+	$now_mysql = current_time( 'mysql' );
+	$pdf_url   = '';
+	$serial    = 'SC-' . strtoupper( substr( md5( $matched_code->batch_id . '-' . $matched_code->id . '-' . $matched_code->student_name ), 0, 8 ) );
+
+	// Generate certificate on demand via SmartCert_Service
+	if ( class_exists( 'SmartCert_Service' ) ) {
+		$issue_res = SmartCert_Service::issue_certificate( array(
+			'class_id'      => (int) $matched_code->class_id,
+			'batch_id'      => (int) $matched_code->batch_id,
+			'student_name'  => $matched_code->student_name,
+			'student_email' => $matched_code->student_email,
+			'student_phone' => $matched_code->student_phone,
+			'code'          => $matched_code->code,
+			'serial'        => $serial,
+			'generated_at'  => $now_mysql,
+		) );
+		if ( ! is_wp_error( $issue_res ) && is_array( $issue_res ) ) {
+			if ( ! empty( $issue_res['pdf_url'] ) ) {
+				$pdf_url = $issue_res['pdf_url'];
+			} elseif ( ! empty( $issue_res['file_path'] ) ) {
+				$upload_dir = wp_upload_dir();
+				$pdf_url    = str_replace( $upload_dir['basedir'], $upload_dir['baseurl'], $issue_res['file_path'] );
+			}
+			if ( ! empty( $issue_res['serial'] ) ) {
+				$serial = $issue_res['serial'];
+			}
+		}
+	}
+
+	// Increment download count and update timestamp
+	if ( $has_sc ) {
+		$wpdb->query(
+			$wpdb->prepare(
+				"UPDATE $codes_table SET download_count = download_count + 1, last_generated_at = %s WHERE id = %d",
+				$now_mysql,
+				(int) $matched_code->id
+			)
+		);
+
+		// Record in logs table if present
+		$logs_table = $wpdb->prefix . 'smartcertify_logs';
+		if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $logs_table ) ) ) === $logs_table ) {
+			$wpdb->insert(
+				$logs_table,
+				array(
+					'batch_id'     => (int) $matched_code->batch_id,
+					'class_name'   => $matched_code->class_name,
+					'student_name' => $matched_code->student_name,
+					'code'         => $matched_code->code,
+					'serial'       => $serial,
+					'action'       => 'downloaded',
+					'timestamp'    => $now_mysql,
+				),
+				array( '%d', '%s', '%s', '%s', '%s', '%s', '%s' )
+			);
+		}
+	}
+
+	wp_send_json_success(
+		array(
+			'message'      => __( 'Certificate generated successfully!', 'class-manager-pro' ),
+			'student_name' => $matched_code->student_name,
+			'class_name'   => $matched_code->class_name,
+			'code'         => $matched_code->code,
+			'serial'       => $serial,
+			'pdf_url'      => $pdf_url,
+		)
+	);
+}
+add_action( 'wp_ajax_nopriv_cmp_get_on_demand_certificate', 'cmp_handle_public_on_demand_certificate' );
+add_action( 'wp_ajax_cmp_get_on_demand_certificate', 'cmp_handle_public_on_demand_certificate' );
+add_action( 'admin_post_nopriv_cmp_get_on_demand_certificate', 'cmp_handle_public_on_demand_certificate' );
+add_action( 'admin_post_cmp_get_on_demand_certificate', 'cmp_handle_public_on_demand_certificate' );

@@ -3012,6 +3012,9 @@ function cmp_insert_batch( $data ) {
 	);
 
 	if ( 'completed' === $status ) {
+		if ( function_exists( 'cmp_auto_generate_batch_certificates' ) ) {
+			cmp_auto_generate_batch_certificates( $batch_id, false, true );
+		}
 		do_action(
 			'cmp_smartcertify_batch_completed',
 			array(
@@ -3023,6 +3026,8 @@ function cmp_insert_batch( $data ) {
 				'class_name'     => $class_row ? sanitize_text_field( $class_row->name ?? '' ) : '',
 				'previous_status'=> 'active',
 				'status'         => 'completed',
+				'mode'           => 'on_demand',
+				'auto_generate'  => false,
 				'batch'          => cmp_get_batch( $batch_id ),
 				'completion_date'=> current_time( 'Y-m-d' ),
 				'timestamp'      => cmp_current_datetime(),
@@ -3170,6 +3175,9 @@ function cmp_update_batch( $id, $data ) {
 	);
 
 	if ( 'completed' === $new_status && 'completed' !== $previous_status ) {
+		if ( function_exists( 'cmp_auto_generate_batch_certificates' ) ) {
+			cmp_auto_generate_batch_certificates( $id, false, true );
+		}
 		do_action(
 			'cmp_smartcertify_batch_completed',
 			array(
@@ -3181,6 +3189,8 @@ function cmp_update_batch( $id, $data ) {
 				'class_name'     => $class_row ? sanitize_text_field( $class_row->name ?? '' ) : '',
 				'previous_status'=> $previous_status,
 				'status'         => 'completed',
+				'mode'           => 'on_demand',
+				'auto_generate'  => false,
 				'batch'          => cmp_get_batch( $id ),
 				'completion_date'=> current_time( 'Y-m-d' ),
 				'timestamp'      => cmp_current_datetime(),
@@ -4945,7 +4955,8 @@ function cmp_handle_toggle_batch_status() {
 	if ( 'completed' === $new_status ) {
 		try {
 			if ( function_exists( 'cmp_auto_generate_batch_certificates' ) ) {
-				cmp_auto_generate_batch_certificates( $batch_id );
+				// Assign certificate codes for on-demand generation (no PDF files stored on disk until requested)
+				cmp_auto_generate_batch_certificates( $batch_id, false, true );
 			}
 			do_action(
 				'cmp_smartcertify_batch_completed',
@@ -4956,6 +4967,8 @@ function cmp_handle_toggle_batch_status() {
 					'batch_name'    => $batch->batch_name,
 					'class_name'    => $batch->class_name,
 					'status'        => 'completed',
+					'mode'          => 'on_demand',
+					'auto_generate' => false,
 					'timestamp'     => current_time( 'mysql' ),
 				)
 			);
@@ -4965,7 +4978,7 @@ function cmp_handle_toggle_batch_status() {
 	}
 
 	$message = 'completed' === $new_status
-		? sprintf( __( 'Batch "%s" marked as completed and certificates auto-generated successfully!', 'class-manager-pro' ), $batch->batch_name )
+		? sprintf( __( 'Batch "%s" marked as completed. Certificate codes assigned for on-demand generation!', 'class-manager-pro' ), $batch->batch_name )
 		: sprintf( __( 'Batch "%s" reopened as active successfully.', 'class-manager-pro' ), $batch->batch_name );
 
 	cmp_redirect(

@@ -1146,14 +1146,16 @@ function cmp_render_batch_certificates_tab( $batch ) {
 	$batch_id  = (int) $batch->id;
 	$cert_data = function_exists( 'cmp_get_batch_certificate_records' )
 		? cmp_get_batch_certificate_records( $batch_id )
-		: array( 'records' => array(), 'total_students' => 0, 'generated_count' => 0, 'downloaded_count' => 0, 'pending_count' => 0 );
+		: array( 'records' => array(), 'total_students' => 0, 'code_ready_count' => 0, 'generated_count' => 0, 'downloaded_count' => 0, 'pending_count' => 0, 'storage_saved' => 0 );
 
 	$records          = $cert_data['records'];
 	$total_students   = $cert_data['total_students'];
+	$code_ready_count = isset( $cert_data['code_ready_count'] ) ? $cert_data['code_ready_count'] : $total_students;
 	$generated_count  = $cert_data['generated_count'];
 	$downloaded_count = $cert_data['downloaded_count'];
 	$pending_count    = $cert_data['pending_count'];
-	$download_rate    = $generated_count > 0 ? round( ( $downloaded_count / $generated_count ) * 100, 1 ) : 0;
+	$storage_saved    = isset( $cert_data['storage_saved'] ) ? $cert_data['storage_saved'] : max( 0, $total_students - $generated_count );
+	$download_rate    = $total_students > 0 ? round( ( $downloaded_count / $total_students ) * 100, 1 ) : 0;
 	?>
 	<div class="cmp-cards cmp-cards-4">
 		<div class="cmp-card">
@@ -1162,19 +1164,19 @@ function cmp_render_batch_certificates_tab( $batch ) {
 			<small class="cmp-muted"><?php esc_html_e( 'Eligible for certificates', 'class-manager-pro' ); ?></small>
 		</div>
 		<div class="cmp-card">
-			<span><?php esc_html_e( 'Certificates Generated', 'class-manager-pro' ); ?></span>
-			<strong style="color:#059669;"><?php echo esc_html( number_format_i18n( $generated_count ) ); ?></strong>
-			<small class="cmp-muted"><?php echo esc_html( sprintf( __( '%d pending generation', 'class-manager-pro' ), $pending_count ) ); ?></small>
+			<span><?php esc_html_e( 'Codes Assigned (On-Demand)', 'class-manager-pro' ); ?></span>
+			<strong style="color:#059669;"><?php echo esc_html( number_format_i18n( $code_ready_count ) ); ?></strong>
+			<small class="cmp-muted"><?php esc_html_e( 'Ready for customer download', 'class-manager-pro' ); ?></small>
 		</div>
 		<div class="cmp-card">
 			<span><?php esc_html_e( 'Downloaded by Students', 'class-manager-pro' ); ?></span>
 			<strong style="color:#2563eb;"><?php echo esc_html( number_format_i18n( $downloaded_count ) ); ?></strong>
-			<small class="cmp-muted"><?php echo esc_html( sprintf( __( '%s%% download rate', 'class-manager-pro' ), $download_rate ) ); ?></small>
+			<small class="cmp-muted"><?php echo esc_html( sprintf( __( '%s%% downloaded on demand', 'class-manager-pro' ), $download_rate ) ); ?></small>
 		</div>
 		<div class="cmp-card">
-			<span><?php esc_html_e( 'Not Yet Downloaded', 'class-manager-pro' ); ?></span>
-			<strong style="color:<?php echo ( $generated_count - $downloaded_count ) > 0 ? '#d97706' : '#059669'; ?>;"><?php echo esc_html( number_format_i18n( max( 0, $generated_count - $downloaded_count ) ) ); ?></strong>
-			<small class="cmp-muted"><?php esc_html_e( 'Ready for download', 'class-manager-pro' ); ?></small>
+			<span><?php esc_html_e( 'Storage Saved', 'class-manager-pro' ); ?></span>
+			<strong style="color:#059669;"><?php echo esc_html( number_format_i18n( $storage_saved ) ); ?></strong>
+			<small class="cmp-muted" style="color:#059669;"><?php esc_html_e( 'PDFs not saved until requested', 'class-manager-pro' ); ?></small>
 		</div>
 	</div>
 
@@ -1182,15 +1184,16 @@ function cmp_render_batch_certificates_tab( $batch ) {
 		<div class="cmp-panel-header">
 			<div>
 				<h2><?php esc_html_e( 'Batch Certificates Log & Download Tracker', 'class-manager-pro' ); ?></h2>
-				<p class="cmp-muted"><?php esc_html_e( 'Track which students have had their certificates generated, who has downloaded them, and download counts.', 'class-manager-pro' ); ?></p>
+				<p class="cmp-muted"><?php esc_html_e( 'Certificates are generated on-demand when students enter their details on the certificate page, saving disk storage.', 'class-manager-pro' ); ?></p>
 			</div>
 			<div class="cmp-toolbar">
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline-block;margin:0;">
 					<input type="hidden" name="action" value="cmp_generate_batch_certificates">
+					<input type="hidden" name="generate_mode" value="codes_only">
 					<input type="hidden" name="batch_id" value="<?php echo esc_attr( $batch_id ); ?>">
 					<?php wp_nonce_field( 'cmp_generate_batch_certificates_' . $batch_id ); ?>
-					<button type="submit" class="button button-primary" style="background:#059669;border-color:#059669;">
-						⚡ <?php esc_html_e( 'Generate / Re-issue All Certificates', 'class-manager-pro' ); ?>
+					<button type="submit" class="button button-primary" style="background:#059669;border-color:#059669;" title="<?php esc_attr_e( 'Assign or refresh certificate codes for all students for on-demand generation without wasting storage.', 'class-manager-pro' ); ?>">
+						🏷️ <?php esc_html_e( 'Assign Codes (On-Demand Ready)', 'class-manager-pro' ); ?>
 					</button>
 				</form>
 				<input type="search" id="cmp-cert-filter-input" placeholder="<?php esc_attr_e( 'Search certificate log...', 'class-manager-pro' ); ?>" style="min-width:200px;padding:4px 10px;border-radius:6px;font-size:13px;" onkeyup="var val = this.value.toLowerCase(); document.querySelectorAll('#cmp-cert-log-tbody tr').forEach(function(r){ r.style.display = r.innerText.toLowerCase().indexOf(val) > -1 ? '' : 'none'; });">
@@ -1223,9 +1226,11 @@ function cmp_render_batch_certificates_tab( $batch ) {
 									<?php if ( 'downloaded' === $rec['status'] ) : ?>
 										<span class="cmp-status cmp-status-active" style="background:#dcfce7;color:#166534;font-weight:600;padding:4px 8px;border-radius:6px;">✓ <?php esc_html_e( 'Downloaded', 'class-manager-pro' ); ?></span>
 									<?php elseif ( 'generated' === $rec['status'] ) : ?>
-										<span class="cmp-status" style="background:#e0f2fe;color:#075985;font-weight:600;padding:4px 8px;border-radius:6px;">⚡ <?php esc_html_e( 'Generated', 'class-manager-pro' ); ?></span>
+										<span class="cmp-status" style="background:#e0f2fe;color:#075985;font-weight:600;padding:4px 8px;border-radius:6px;">⚡ <?php esc_html_e( 'PDF Ready', 'class-manager-pro' ); ?></span>
+									<?php elseif ( 'code_ready' === $rec['status'] ) : ?>
+										<span class="cmp-status" style="background:#fef3c7;color:#92400e;font-weight:600;padding:4px 8px;border-radius:6px;">🏷️ <?php esc_html_e( 'Code Assigned', 'class-manager-pro' ); ?></span>
 									<?php else : ?>
-										<span class="cmp-status" style="background:#f1f5f9;color:#64748b;font-weight:600;padding:4px 8px;border-radius:6px;">⏳ <?php esc_html_e( 'Not Generated', 'class-manager-pro' ); ?></span>
+										<span class="cmp-status" style="background:#f1f5f9;color:#64748b;font-weight:600;padding:4px 8px;border-radius:6px;">⏳ <?php esc_html_e( 'Not Assigned', 'class-manager-pro' ); ?></span>
 									<?php endif; ?>
 								</td>
 								<td>
@@ -1263,8 +1268,8 @@ function cmp_render_batch_certificates_tab( $batch ) {
 										<input type="hidden" name="student_id" value="<?php echo esc_attr( $rec['student_id'] ); ?>">
 										<input type="hidden" name="batch_id" value="<?php echo esc_attr( $batch_id ); ?>">
 										<?php wp_nonce_field( 'cmp_generate_single_cert_' . $rec['student_id'] ); ?>
-										<button type="submit" class="button button-small" title="<?php esc_attr_e( 'Generate / Re-issue certificate for this student', 'class-manager-pro' ); ?>">
-											⚡ <?php echo 'not_generated' === $rec['status'] ? esc_html__( 'Generate', 'class-manager-pro' ) : esc_html__( 'Re-issue', 'class-manager-pro' ); ?>
+										<button type="submit" class="button button-small" title="<?php esc_attr_e( 'Generate certificate PDF now for this student', 'class-manager-pro' ); ?>">
+											⚡ <?php echo ( 'code_ready' === $rec['status'] || 'not_generated' === $rec['status'] ) ? esc_html__( 'Generate PDF', 'class-manager-pro' ) : esc_html__( 'Re-generate', 'class-manager-pro' ); ?>
 										</button>
 									</form>
 
@@ -1420,22 +1425,22 @@ function cmp_render_batch_detail_panel( $batch ) {
 			<?php
 			$cert_data = function_exists( 'cmp_get_batch_certificate_records' )
 				? cmp_get_batch_certificate_records( (int) $batch->id )
-				: array( 'total_students' => 0, 'generated_count' => 0, 'downloaded_count' => 0, 'pending_count' => 0 );
+				: array( 'total_students' => 0, 'generated_count' => 0, 'downloaded_count' => 0, 'pending_count' => 0, 'storage_saved' => 0 );
 			?>
 			<div class="cmp-panel" style="margin: 16px 0; border-left: 4px solid #10b981; background: #f0fdf4; padding: 18px 22px; border-radius: 8px;">
 				<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
 					<div>
 						<h3 style="margin:0 0 6px 0; color:#065f46; display:flex; align-items:center; gap:8px; font-size:16px;">
-							🎓 <?php esc_html_e( 'Batch Completed - Certificates Available', 'class-manager-pro' ); ?>
+							🎓 <?php esc_html_e( 'Batch Completed - Certificates Ready On-Demand', 'class-manager-pro' ); ?>
 						</h3>
 						<p style="margin:0; color:#047857; font-size:13px;">
 							<?php
 							printf(
-								/* translators: 1: generated count 2: total students 3: downloaded count */
-								esc_html__( '%1$d of %2$d certificates generated • %3$d downloaded by students.', 'class-manager-pro' ),
-								(int) $cert_data['generated_count'],
+								/* translators: 1: total students 2: downloaded count 3: storage saved count */
+								esc_html__( '%1$d student codes assigned • %2$d downloaded on demand • %3$d PDFs saved from storage waste.', 'class-manager-pro' ),
 								(int) $cert_data['total_students'],
-								(int) $cert_data['downloaded_count']
+								(int) $cert_data['downloaded_count'],
+								(int) ( $cert_data['storage_saved'] ?? ( $cert_data['total_students'] - $cert_data['downloaded_count'] ) )
 							);
 							?>
 						</p>
@@ -1444,13 +1449,14 @@ function cmp_render_batch_detail_panel( $batch ) {
 						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="display:inline;margin:0;">
 							<input type="hidden" name="action" value="cmp_generate_batch_certificates">
 							<input type="hidden" name="batch_id" value="<?php echo esc_attr( (int) $batch->id ); ?>">
+							<input type="hidden" name="generate_mode" value="codes_only">
 							<?php wp_nonce_field( 'cmp_generate_batch_certificates_' . (int) $batch->id ); ?>
-							<button type="submit" class="button button-primary" style="background:#059669; border-color:#059669;">
-								⚡ <?php esc_html_e( 'Generate / Re-issue All Certificates', 'class-manager-pro' ); ?>
+							<button type="submit" class="button button-primary" style="background:#059669; border-color:#059669;" title="<?php esc_attr_e( 'Assign or refresh codes for on-demand generation without storing unwanted PDFs', 'class-manager-pro' ); ?>">
+								⚡ <?php esc_html_e( 'Assign / Refresh Codes (On-Demand)', 'class-manager-pro' ); ?>
 							</button>
 						</form>
 						<a class="button button-secondary" href="<?php echo esc_url( cmp_admin_url( 'cmp-batches', array( 'action' => 'view', 'id' => (int) $batch->id, 'tab' => 'certificates' ) ) ); ?>">
-							📜 <?php esc_html_e( 'View Certificate Logs & Downloads →', 'class-manager-pro' ); ?>
+							📜 <?php esc_html_e( 'View Certificates Hub →', 'class-manager-pro' ); ?>
 						</a>
 					</div>
 				</div>

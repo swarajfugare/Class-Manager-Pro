@@ -15095,9 +15095,15 @@ function cmp_student_import_header_key( $header ) {
 		'full_name'            => 'name',
 		'student_name'         => 'name',
 		'customer_name'        => 'name',
+		'contact_name'         => 'name',
+		'enter_your_name'      => 'name',
+		'enter_name'           => 'name',
+		'payer_name'           => 'name',
 		'email'                => 'email',
+		'email_id'             => 'email',
 		'student_email'        => 'email',
 		'customer_email'       => 'email',
+		'enter_email'          => 'email',
 		'contact'              => 'phone',
 		'phone'                => 'phone',
 		'phone_no'             => 'phone',
@@ -15109,6 +15115,9 @@ function cmp_student_import_header_key( $header ) {
 		'student_mobile'       => 'phone',
 		'student_contact'      => 'phone',
 		'customer_contact'     => 'phone',
+		'contact_number'       => 'phone',
+		'whatsapp_number'      => 'phone',
+		'whatsapp_no'          => 'phone',
 		'amount'               => 'amount',
 		'amount_paid'          => 'amount',
 		'paid_amount'          => 'amount',
@@ -15123,6 +15132,13 @@ function cmp_student_import_header_key( $header ) {
 		'id'                   => 'payment_id',
 		'payment_status'       => 'status',
 		'status'               => 'status',
+		'payment_state'        => 'status',
+		'state'                => 'status',
+		'transaction_status'   => 'status',
+		'order_status'         => 'status',
+		'attempt_status'       => 'status',
+		'payment_result'       => 'status',
+		'invoice_status'       => 'status',
 		'payment_date'         => 'payment_date',
 		'date'                 => 'payment_date',
 		'created_at'           => 'payment_date',
@@ -15130,6 +15146,18 @@ function cmp_student_import_header_key( $header ) {
 		'page_id'              => 'payment_page_id',
 		'payment_page_title'   => 'payment_page_title',
 		'page_title'           => 'payment_page_title',
+		'payment_page_name'    => 'payment_page_title',
+		'page_name'            => 'payment_page_title',
+		'form_title'           => 'payment_page_title',
+		'form_name'            => 'payment_page_title',
+		'error_code'           => 'error_code',
+		'error_description'    => 'error_description',
+		'error_reason'         => 'error_reason',
+		'error_source'         => 'error_source',
+		'error_step'           => 'error_step',
+		'failure_reason'       => 'error_description',
+		'failure_description'  => 'error_description',
+		'failure_code'         => 'error_code',
 		'course'               => 'course',
 		'batch'                => 'batch',
 		'class'                => 'class',
@@ -15152,9 +15180,12 @@ function cmp_student_import_known_headers() {
 		'total_amount',
 		'payment_id',
 		'status',
+		'payment_status',
 		'payment_date',
 		'payment_page_id',
 		'payment_page_title',
+		'error_code',
+		'error_description',
 		'course',
 		'batch',
 		'class',
@@ -15677,34 +15708,52 @@ function cmp_get_student_import_row_value( $row, $keys, $indexes = array() ) {
  * @param float  $amount Amount.
  * @return string
  */
-function cmp_normalize_student_import_status( $status, $payment_id = '', $amount = 0 ) {
+function cmp_normalize_student_import_status( $status, $payment_id = '', $amount = 0, $error_code = '', $error_desc = '' ) {
 	$status             = strtolower( trim( sanitize_text_field( (string) $status ) ) );
+	$error_code         = strtolower( trim( sanitize_text_field( (string) $error_code ) ) );
+	$error_desc         = strtolower( trim( sanitize_text_field( (string) $error_desc ) ) );
+
+	// Definite failed/abandoned statuses from Razorpay, gateways, and reports
+	$failed_statuses    = array(
+		'failed', 'fail', 'error', 'cancelled', 'canceled', 'declined', 'refunded', 'refund',
+		'created', 'attempted', 'user_dropped', 'bounced', 'expired', 'rejected', 'failure',
+		'unsuccessful', 'unpaid', 'incomplete', 'timeout', 'void', 'tx_failed', 'bad_request',
+		'aborted', 'not_paid'
+	);
+
+	// Definite captured / successful payment statuses
 	$captured_statuses  = array( 'captured', 'paid', 'success', 'successful', 'completed', 'complete' );
-	$failed_statuses    = array( 'failed', 'fail', 'error', 'cancelled', 'canceled', 'declined', 'refunded', 'refund' );
-	$student_statuses   = array( 'student', 'manual', 'batch', 'lead', 'pending', 'active', 'enrolled', 'unpaid' );
+
 	$has_payment_record = '' !== trim( (string) $payment_id ) || (float) $amount > 0;
 
-	if ( in_array( $status, $captured_statuses, true ) ) {
-		return 'captured';
+	// 1. If error code/description exists and is not null/empty, payment definitely failed!
+	if ( ( '' !== $error_code && 'null' !== $error_code ) || ( '' !== $error_desc && 'null' !== $error_desc ) ) {
+		return 'failed';
 	}
 
+	// 2. Check failed statuses
 	if ( in_array( $status, $failed_statuses, true ) ) {
 		return 'failed';
 	}
 
-	if ( $has_payment_record ) {
+	// 3. Check captured statuses
+	if ( in_array( $status, $captured_statuses, true ) ) {
 		return 'captured';
 	}
 
-	if ( in_array( $status, $student_statuses, true ) ) {
+	// 4. If no payment identifier or amount, treat as pure student row
+	if ( ! $has_payment_record ) {
 		return 'student';
 	}
 
+	// 5. If it has a payment ID or amount:
+	// If status was completely empty in the file (no status column), fallback to captured
 	if ( '' === $status ) {
-		return $has_payment_record ? 'captured' : 'student';
+		return 'captured';
 	}
 
-	return $has_payment_record ? 'captured' : 'student';
+	// If status was present and NOT captured (e.g. pending, unconfirmed, unknown), treat as failed/unpaid lead
+	return 'failed';
 }
 
 /**
@@ -15714,15 +15763,20 @@ function cmp_normalize_student_import_status( $status, $payment_id = '', $amount
  * @return array
  */
 function cmp_map_student_import_row( $row ) {
-	$name       = cmp_prepare_import_student_name( cmp_get_student_import_row_value( $row, array( 'name', 'student_name', 'customer_name' ), array( 0 ) ) );
-	$email      = sanitize_email( cmp_get_student_import_row_value( $row, array( 'email', 'student_email', 'customer_email' ), array( 1 ) ) );
-	$phone      = cmp_clean_import_phone_number( cmp_get_student_import_row_value( $row, array( 'phone', 'contact', 'mobile', 'student_phone', 'student_mobile' ), array( 2 ) ) );
+	$name       = cmp_prepare_import_student_name( cmp_get_student_import_row_value( $row, array( 'name', 'student_name', 'customer_name', 'contact_name', 'payer_name' ), array( 0 ) ) );
+	$email      = sanitize_email( cmp_get_student_import_row_value( $row, array( 'email', 'student_email', 'customer_email', 'email_id' ), array( 1 ) ) );
+	$phone      = cmp_clean_import_phone_number( cmp_get_student_import_row_value( $row, array( 'phone', 'contact', 'mobile', 'student_phone', 'student_mobile', 'contact_number' ), array( 2 ) ) );
 	$amount     = cmp_money_value( cmp_get_student_import_row_value( $row, array( 'amount', 'total_payment_amount', 'item_payment_amount', 'item_amount', 'amount_paid' ), array( 3 ) ) );
 	$payment_id = sanitize_text_field( cmp_get_student_import_row_value( $row, array( 'payment_id', 'transaction_id', 'id' ), array( 4 ) ) );
+	$error_code = sanitize_text_field( cmp_get_student_import_row_value( $row, array( 'error_code', 'error_reason', 'failure_code' ), array() ) );
+	$error_desc = sanitize_text_field( cmp_get_student_import_row_value( $row, array( 'error_description', 'failure_reason', 'error_step', 'error_source' ), array() ) );
+	$status_raw = cmp_get_student_import_row_value( $row, array( 'status', 'payment_status', 'payment_state', 'transaction_status', 'state', 'order_status' ), array( 5 ) );
 	$status     = cmp_normalize_student_import_status(
-		cmp_get_student_import_row_value( $row, array( 'status', 'payment_status' ), array( 5 ) ),
+		$status_raw,
 		$payment_id,
-		$amount
+		$amount,
+		$error_code,
+		$error_desc
 	);
 	$city_raw   = sanitize_text_field( cmp_get_student_import_row_value( $row, array( 'city', 'student_city', 'address_city', 'town', 'district', 'location', 'शहर', 'गाव', 'गाव/शहर', 'गाव / शहर' ), array() ) );
 	$city       = ( is_numeric( $city_raw ) || preg_match( '/^0+(\.0+)?$/', $city_raw ) ) ? '' : $city_raw;
@@ -15744,9 +15798,11 @@ function cmp_map_student_import_row( $row ) {
 		'amount'             => $amount,
 		'payment_id'         => $payment_id,
 		'status'             => $status,
+		'error_code'         => $error_code,
+		'error_description'  => $error_desc,
 		'payment_timestamp'  => cmp_parse_import_payment_timestamp( cmp_get_student_import_row_value( $row, array( 'payment_date', 'date', 'created_at' ), array( 6 ) ) ),
 		'payment_page_id'    => sanitize_text_field( cmp_get_student_import_row_value( $row, array( 'payment_page_id', 'page_id' ), array( 7 ) ) ),
-		'payment_page_title' => sanitize_text_field( cmp_get_student_import_row_value( $row, array( 'payment_page_title', 'page_title' ), array( 8 ) ) ),
+		'payment_page_title' => sanitize_text_field( cmp_get_student_import_row_value( $row, array( 'payment_page_title', 'page_title', 'payment_page_name', 'page_name', 'form_title', 'form_name' ), array( 8 ) ) ),
 		'city'               => $city,
 		'city_original'      => $city,
 		'lead_source'        => $lead_source,
@@ -16017,13 +16073,35 @@ function cmp_import_student_file_row( $row, $class_id, $batch_id, $batch ) {
 		return array( 'status' => 'skipped' );
 	}
 
-	if ( 'captured' !== $mapped_row['status'] && ! cmp_registration_email_is_valid( $mapped_row['email'] ) ) {
+	// 1. Mandatory Page ID match: If batch has a configured Razorpay Page ID and row specifies one, they must match!
+	$batch_page_id = ! empty( $batch->razorpay_page_id ) ? trim( (string) $batch->razorpay_page_id ) : ( ! empty( $batch->razorpay_link ) ? trim( (string) $batch->razorpay_link ) : '' );
+	if ( '' !== $batch_page_id && ! empty( $mapped_row['payment_page_id'] ) ) {
+		$row_page_id = trim( (string) $mapped_row['payment_page_id'] );
+		if ( strcasecmp( $batch_page_id, $row_page_id ) !== 0 && false === stripos( $row_page_id, $batch_page_id ) && false === stripos( $batch_page_id, $row_page_id ) ) {
+			return array(
+				'status'  => 'skipped',
+				'message' => sprintf( __( 'Payment page ID (%1$s) does not match batch Razorpay Page ID (%2$s).', 'class-manager-pro' ), $row_page_id, $batch_page_id ),
+			);
+		}
+	}
+
+	// 2. Mandatory Fee match: If batch fee is configured, payment amount must match
+	$effective_batch_fee = (float) cmp_get_batch_effective_fee( $batch );
+	if ( $effective_batch_fee > 0 && (float) $mapped_row['amount'] > 0 && abs( $effective_batch_fee - (float) $mapped_row['amount'] ) >= 0.01 ) {
 		return array(
 			'status'  => 'skipped',
-			'message' => __( 'Row skipped because a valid email address is missing.', 'class-manager-pro' ),
+			'message' => sprintf( __( 'Payment amount (%.2f) does not match batch fee (%.2f).', 'class-manager-pro' ), (float) $mapped_row['amount'], $effective_batch_fee ),
 		);
 	}
 
+	if ( 'captured' !== $mapped_row['status'] && ! cmp_registration_email_is_valid( $mapped_row['email'] ) && '' === $mapped_row['phone'] ) {
+		return array(
+			'status'  => 'skipped',
+			'message' => __( 'Row skipped because valid contact details are missing.', 'class-manager-pro' ),
+		);
+	}
+
+	// 3. CAPTURED payments: Import into batch and record payment
 	if ( 'captured' === $mapped_row['status'] ) {
 		$result = cmp_import_razorpay_payment_into_batch( cmp_build_student_import_payment_entity( $mapped_row, $batch ), $batch );
 
@@ -16044,7 +16122,9 @@ function cmp_import_student_file_row( $row, $class_id, $batch_id, $batch ) {
 		return $result;
 	}
 
+	// 4. FAILED payments: Capture to Interested Students as leads, NEVER into batch
 	if ( 'failed' === $mapped_row['status'] ) {
+		$failure_note = ! empty( $mapped_row['error_description'] ) ? $mapped_row['error_description'] : ( ! empty( $mapped_row['error_code'] ) ? $mapped_row['error_code'] : __( 'Failed payment imported from CSV captured as interested student.', 'class-manager-pro' ) );
 		$lead_id = cmp_record_failed_payment_interest(
 			array(
 				'name'           => $mapped_row['name'],
@@ -16059,7 +16139,7 @@ function cmp_import_student_file_row( $row, $class_id, $batch_id, $batch ) {
 				'payment_source' => 'razorpay_csv',
 				'attempt_amount' => $mapped_row['amount'],
 				'transaction_id' => $mapped_row['payment_id'],
-				'notes'          => __( 'Failed payment import captured as an interested student.', 'class-manager-pro' ),
+				'notes'          => $failure_note,
 				'payment_meta'   => $mapped_row,
 			)
 		);
@@ -16077,11 +16157,36 @@ function cmp_import_student_file_row( $row, $class_id, $batch_id, $batch ) {
 		);
 	}
 
-	$notes = __( 'Imported from student file and assigned to the selected batch.', 'class-manager-pro' );
+	// 5. If this row has a payment ID or amount but was NOT captured, NEVER enroll into batch:
+	// Route to interested leads so admin can follow up!
+	if ( '' !== $mapped_row['payment_id'] || (float) $mapped_row['amount'] > 0 ) {
+		$lead_id = cmp_record_failed_payment_interest(
+			array(
+				'name'           => $mapped_row['name'],
+				'phone'          => $mapped_row['phone'],
+				'email'          => $mapped_row['email'],
+				'city_original'  => $mapped_row['city_original'],
+				'city'           => $mapped_row['city'],
+				'lead_source'    => cmp_normalize_lead_source_name( $mapped_row['lead_source'] ),
+				'class_id'       => $class_id,
+				'batch_id'       => $batch_id,
+				'payment_status' => 'unpaid',
+				'payment_source' => 'razorpay_csv',
+				'attempt_amount' => $mapped_row['amount'],
+				'transaction_id' => $mapped_row['payment_id'],
+				'notes'          => __( 'Unconfirmed / unpaid payment import captured as interested student.', 'class-manager-pro' ),
+				'payment_meta'   => $mapped_row,
+			)
+		);
 
-	if ( 'captured' === $mapped_row['status'] ) {
-		$notes = __( 'Imported from student file without payment entry because amount or payment ID was missing.', 'class-manager-pro' );
+		return array(
+			'status'                => 'interested',
+			'interested_student_id' => is_wp_error( $lead_id ) ? 0 : (int) $lead_id,
+		);
 	}
+
+	// 6. Only pure student roster rows (no payment_id or payment data) can be imported directly:
+	$notes = __( 'Imported from student file and assigned to the selected batch.', 'class-manager-pro' );
 
 	$student_id = cmp_upsert_import_student_to_batch(
 		array(
@@ -16093,7 +16198,7 @@ function cmp_import_student_file_row( $row, $class_id, $batch_id, $batch ) {
 			'lead_source' => $mapped_row['lead_source'],
 			'class_id'  => $class_id,
 			'batch_id'  => $batch_id,
-			'total_fee' => $mapped_row['amount'] > 0 ? $mapped_row['amount'] : cmp_get_batch_effective_fee( $batch ),
+			'total_fee' => cmp_get_batch_effective_fee( $batch ),
 			'status'    => 'active',
 			'notes'     => $notes,
 		),

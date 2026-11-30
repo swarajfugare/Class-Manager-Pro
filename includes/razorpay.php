@@ -144,6 +144,50 @@ class CMP_Razorpay_Webhook {
 			}
 		}
 
+		if ( ! $batch_id && ! empty( $payment['order_id'] ) ) {
+			$order_data = cmp_razorpay_api_get( 'orders/' . $payment['order_id'] );
+			if ( ! is_wp_error( $order_data ) && is_array( $order_data ) ) {
+				$order_refs = cmp_extract_all_razorpay_references( array(), array(), $order_data );
+				$batch      = cmp_get_batch_by_razorpay_reference( $order_refs );
+				$batch_id   = $batch ? (int) $batch->id : 0;
+			}
+		}
+
+		if ( ! $batch_id && ! empty( $payment['invoice_id'] ) ) {
+			$inv_data = cmp_razorpay_api_get( 'invoices/' . $payment['invoice_id'] );
+			if ( ! is_wp_error( $inv_data ) && is_array( $inv_data ) ) {
+				$inv_refs = cmp_extract_all_razorpay_references( array(), array(), $inv_data );
+				$batch    = cmp_get_batch_by_razorpay_reference( $inv_refs );
+				$batch_id = $batch ? (int) $batch->id : 0;
+			}
+		}
+
+		if ( ! $batch_id ) {
+			global $wpdb;
+			$configured_batches = $wpdb->get_results(
+				'SELECT b.*, c.name AS class_name, c.total_fee AS class_total_fee,
+				        COALESCE(NULLIF(b.batch_fee, 0), c.total_fee, 0) AS effective_fee
+				FROM ' . cmp_table( 'batches' ) . ' b
+				LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id
+				WHERE ( b.razorpay_page_id IS NOT NULL AND b.razorpay_page_id <> "" )
+				   OR ( b.razorpay_link IS NOT NULL AND b.razorpay_link <> "" )'
+			);
+
+			if ( ! empty( $configured_batches ) ) {
+				foreach ( $configured_batches as $cb ) {
+					$page_id = ! empty( $cb->razorpay_page_id ) ? $cb->razorpay_page_id : $cb->razorpay_link;
+					if ( cmp_payment_matches_reference_or_title( $payment, $page_id, $cb->batch_name ) ) {
+						$cb_fee = (float) $cb->effective_fee;
+						if ( $cb_fee <= 0 || abs( $cb_fee - (float) $amount ) < 0.01 ) {
+							$batch    = $cb;
+							$batch_id = (int) $cb->id;
+							break;
+						}
+					}
+				}
+			}
+		}
+
 		if ( $batch_id && ! $batch ) {
 			$batch = cmp_get_batch( $batch_id );
 		}
@@ -456,6 +500,50 @@ class CMP_Razorpay_Webhook {
 				$more_refs = cmp_extract_all_razorpay_references( array(), $resolved_link );
 				$batch     = cmp_get_batch_by_razorpay_reference( $more_refs );
 				$batch_id  = $batch ? (int) $batch->id : 0;
+			}
+		}
+
+		if ( ! $batch_id && ! empty( $payment['order_id'] ) ) {
+			$order_data = cmp_razorpay_api_get( 'orders/' . $payment['order_id'] );
+			if ( ! is_wp_error( $order_data ) && is_array( $order_data ) ) {
+				$order_refs = cmp_extract_all_razorpay_references( array(), array(), $order_data );
+				$batch      = cmp_get_batch_by_razorpay_reference( $order_refs );
+				$batch_id   = $batch ? (int) $batch->id : 0;
+			}
+		}
+
+		if ( ! $batch_id && ! empty( $payment['invoice_id'] ) ) {
+			$inv_data = cmp_razorpay_api_get( 'invoices/' . $payment['invoice_id'] );
+			if ( ! is_wp_error( $inv_data ) && is_array( $inv_data ) ) {
+				$inv_refs = cmp_extract_all_razorpay_references( array(), array(), $inv_data );
+				$batch    = cmp_get_batch_by_razorpay_reference( $inv_refs );
+				$batch_id = $batch ? (int) $batch->id : 0;
+			}
+		}
+
+		if ( ! $batch_id ) {
+			global $wpdb;
+			$configured_batches = $wpdb->get_results(
+				'SELECT b.*, c.name AS class_name, c.total_fee AS class_total_fee,
+				        COALESCE(NULLIF(b.batch_fee, 0), c.total_fee, 0) AS effective_fee
+				FROM ' . cmp_table( 'batches' ) . ' b
+				LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id
+				WHERE ( b.razorpay_page_id IS NOT NULL AND b.razorpay_page_id <> "" )
+				   OR ( b.razorpay_link IS NOT NULL AND b.razorpay_link <> "" )'
+			);
+
+			if ( ! empty( $configured_batches ) ) {
+				foreach ( $configured_batches as $cb ) {
+					$page_id = ! empty( $cb->razorpay_page_id ) ? $cb->razorpay_page_id : $cb->razorpay_link;
+					if ( cmp_payment_matches_reference_or_title( $payment, $page_id, $cb->batch_name ) ) {
+						$cb_fee = (float) $cb->effective_fee;
+						if ( $cb_fee <= 0 || abs( $cb_fee - (float) $amount ) < 0.01 ) {
+							$batch    = $cb;
+							$batch_id = (int) $cb->id;
+							break;
+						}
+					}
+				}
 			}
 		}
 

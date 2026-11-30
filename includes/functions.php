@@ -46,6 +46,9 @@ add_action( 'admin_post_cmp_quick_student_update_notes', 'cmp_handle_quick_stude
 add_action( 'admin_init', 'cmp_handle_csv_export' );
 add_action( 'init', 'cmp_schedule_daily_fee_reminders' );
 add_action( 'init', 'cmp_disable_razorpay_payment_sync_automation' );
+add_action( 'init', 'cmp_schedule_auto_payment_pages_sync' );
+add_action( 'cmp_auto_sync_payment_pages_cron', 'cmp_sync_all_razorpay_payment_pages' );
+add_action( 'admin_init', 'cmp_maybe_auto_sync_razorpay_on_admin_load' );
 add_action( 'init', 'cmp_schedule_daily_institute_digest' );
 add_action( 'cmp_daily_fee_reminders', 'cmp_run_scheduled_fee_reminders' );
 add_action( 'cmp_daily_institute_digest_cron', 'cmp_run_scheduled_daily_digest' );
@@ -10653,6 +10656,52 @@ function cmp_disable_razorpay_payment_sync_automation() {
 }
 
 /**
+ * Schedules the automatic Razorpay payment pages synchronization across all configured batches.
+ */
+function cmp_schedule_auto_payment_pages_sync() {
+	$credentials = cmp_get_razorpay_credentials();
+	if ( empty( $credentials['key_id'] ) || empty( $credentials['secret'] ) ) {
+		return;
+	}
+
+	if ( ! wp_next_scheduled( 'cmp_auto_sync_payment_pages_cron' ) ) {
+		wp_schedule_event( time() + 300, 'hourly', 'cmp_auto_sync_payment_pages_cron' );
+	}
+}
+
+/**
+ * Automatically triggers background sync on admin visits if more than 10 minutes have elapsed since last sync.
+ */
+function cmp_maybe_auto_sync_razorpay_on_admin_load() {
+	if ( ! is_admin() || wp_doing_ajax() || ( defined( 'DOING_CRON' ) && DOING_CRON ) ) {
+		return;
+	}
+
+	$page = isset( $_GET['page'] ) ? sanitize_key( $_GET['page'] ) : '';
+	if ( ! in_array( $page, array( 'cmp-dashboard', 'cmp-batches', 'cmp-payments', 'cmp-students' ), true ) ) {
+		return;
+	}
+
+	$credentials = cmp_get_razorpay_credentials();
+	if ( empty( $credentials['key_id'] ) || empty( $credentials['secret'] ) ) {
+		return;
+	}
+
+	// Non-blocking debounce: run at most once every 10 minutes
+	$lock = get_transient( 'cmp_auto_sync_debounce_lock' );
+	if ( false !== $lock ) {
+		return;
+	}
+
+	set_transient( 'cmp_auto_sync_debounce_lock', 1, 600 );
+
+	$last_sync = get_option( 'cmp_last_razorpay_sync_at', '' );
+	if ( empty( $last_sync ) || ( current_time( 'timestamp' ) - strtotime( $last_sync ) ) > 600 ) {
+		cmp_sync_all_razorpay_payment_pages();
+	}
+}
+
+/**
  * Validates and returns a Razorpay sync target batch.
  *
  * @param int $class_id Class ID.
@@ -11628,6 +11677,9 @@ function cmp_extract_all_razorpay_references( $payment = array(), $payment_link 
 	if ( ! empty( $payment['order_id'] ) && is_scalar( $payment['order_id'] ) ) {
 		$references[] = (string) $payment['order_id'];
 	}
+	if ( ! empty( $payment['invoice_id'] ) && is_scalar( $payment['invoice_id'] ) ) {
+		$references[] = (string) $payment['invoice_id'];
+	}
 	if ( ! empty( $payment['description'] ) && is_scalar( $payment['description'] ) ) {
 		$references[] = (string) $payment['description'];
 	}
@@ -12072,12 +12124,6 @@ function cmp_import_razorpay_payment( $payment, $link_map = array() ) {
 		return array( 'status' => 'skipped' );
 	}
 
-	$transaction_id = isset( $payment['id'] ) ? sanitize_text_field( $payment['id'] ) : '';
-
-	if ( '' !== $transaction_id && cmp_payment_exists( $transaction_id ) ) {
-		return array( 'status' => 'duplicate' );
-	}
-
 	$payment_link_id = cmp_razorpay_payment_link_id_from_payment( $payment );
 	$batch           = cmp_resolve_batch_from_razorpay_payment( $payment, $link_map );
 
@@ -12085,6 +12131,14 @@ function cmp_import_razorpay_payment( $payment, $link_map = array() ) {
 		return array(
 			'status'  => 'skipped',
 			'message' => __( 'Skipped: No batch matched for this Razorpay Page ID or reference.', 'class-manager-pro' ),
+		);
+	}
+
+	$effective_batch_fee = (float) cmp_get_batch_effective_fee( $batch );
+	if ( $effective_batch_fee > 0 && abs( $effective_batch_fee - (float) $amount ) >= 0.01 ) {
+		return array(
+			'status'  => 'skipped',
+			'message' => sprintf( 'Payment amount (%.2f) does not match batch fee (%.2f).', $amount, $effective_batch_fee ),
 		);
 	}
 
@@ -12288,6 +12342,14 @@ function cmp_import_razorpay_payment_into_batch( $payment, $batch ) {
 
 	if ( $amount <= 0 ) {
 		return array( 'status' => 'skipped' );
+	}
+
+	$effective_batch_fee = (float) cmp_get_batch_effective_fee( $batch );
+	if ( $effective_batch_fee > 0 && abs( $effective_batch_fee - (float) $amount ) >= 0.01 ) {
+		return array(
+			'status'  => 'skipped',
+			'message' => sprintf( 'Payment amount (%.2f) does not match batch fee (%.2f).', $amount, $effective_batch_fee ),
+		);
 	}
 
 	$transaction_id = isset( $payment['id'] ) ? sanitize_text_field( $payment['id'] ) : '';
@@ -13162,7 +13224,6 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 			$qty_sold    = ! empty( $first_item['quantity_sold'] ) ? (int) $first_item['quantity_sold'] : 0;
 
 			$from_ts = $created_at > 0 ? ( $created_at - 120 ) : 0;
-			$to_ts   = $updated_at > 0 ? ( $updated_at + 3600 ) : 0;
 
 			$matched_captured = array();
 			$matched_failed   = array();
@@ -13177,9 +13238,6 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				);
 				if ( $from_ts > 0 ) {
 					$pay_params['from'] = $from_ts;
-				}
-				if ( $to_ts > 0 ) {
-					$pay_params['to'] = $to_ts;
 				}
 
 				$payments_res = cmp_razorpay_api_get( 'payments', $pay_params );
@@ -13230,11 +13288,6 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 					}
 				}
 
-				if ( $qty_sold > 0 && count( $matched_captured ) >= $qty_sold ) {
-					$matched_captured = array_slice( $matched_captured, 0, $qty_sold );
-					break;
-				}
-
 				if ( count( $p_items ) < 100 ) {
 					break;
 				}
@@ -13242,10 +13295,6 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				$skip += count( $p_items );
 				++$page_num;
 			} while ( $page_num < $max_pages );
-
-			if ( $qty_sold > 0 && count( $matched_captured ) > $qty_sold ) {
-				$matched_captured = array_slice( $matched_captured, 0, $qty_sold );
-			}
 
 			foreach ( $matched_captured as $c_pay ) {
 				$p_id = sanitize_text_field( $c_pay['id'] );

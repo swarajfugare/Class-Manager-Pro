@@ -27,7 +27,6 @@ add_action( 'admin_post_cmp_generate_batch_certificates_again', 'cmp_handle_gene
 add_action( 'admin_post_cmp_import_detected_razorpay_keys', 'cmp_handle_import_detected_razorpay_keys' );
 add_action( 'admin_post_cmp_manual_import_razorpay', 'cmp_handle_manual_import_razorpay' );
 add_action( 'admin_post_cmp_import_razorpay_page_to_batch', 'cmp_handle_import_razorpay_page_to_batch' );
-add_action( 'admin_post_cmp_reset_batch_razorpay_imports', 'cmp_handle_reset_batch_razorpay_imports' );
 add_action( 'admin_post_cmp_test_razorpay_connection', 'cmp_handle_test_razorpay_connection' );
 add_action( 'admin_post_cmp_import_batch_sheet_data', 'cmp_handle_import_batch_sheet_data' );
 add_action( 'admin_post_cmp_import_students_file', 'cmp_handle_import_students_file' );
@@ -12608,68 +12607,6 @@ function cmp_payment_strictly_belongs_to_other_page( $payment, $other_page, $tar
 }
 
 /**
- * Builds the exact shareable Razorpay Payment Page URL (supporting custom slugs) with optional batch tracking params.
- *
- * @param object     $batch Batch row.
- * @param array|null $page_details Optional resolved page details from cmp_get_cached_razorpay_page_details().
- * @return array Keys: 'base_url', 'tagged_url', 'payment_page_id', 'slug'
- */
-function cmp_build_batch_razorpay_payment_url( $batch, $page_details = null ) {
-	if ( ! $batch ) {
-		return array(
-			'base_url'        => '',
-			'tagged_url'      => '',
-			'payment_page_id' => '',
-			'slug'            => '',
-		);
-	}
-
-	$raw_page_ref = ! empty( $batch->razorpay_page_id ) ? trim( (string) $batch->razorpay_page_id ) : '';
-	$raw_link     = ! empty( $batch->razorpay_link ) ? trim( (string) $batch->razorpay_link ) : '';
-
-	if ( ! is_array( $page_details ) && '' !== $raw_page_ref && function_exists( 'cmp_get_cached_razorpay_page_details' ) ) {
-		$page_details = cmp_get_cached_razorpay_page_details( $raw_page_ref );
-	}
-
-	$norm_ref    = cmp_normalize_razorpay_page_reference( '' !== $raw_page_ref ? $raw_page_ref : $raw_link );
-	$clean_pl_id = ! empty( $page_details['id'] ) ? (string) $page_details['id'] : ( ! empty( $norm_ref['payment_page_id'] ) ? (string) $norm_ref['payment_page_id'] : '' );
-	$page_slug   = ! empty( $page_details['slug'] ) ? trim( (string) $page_details['slug'] ) : ( ! empty( $norm_ref['page_slug'] ) ? trim( (string) $norm_ref['page_slug'] ) : '' );
-	$short_url   = ! empty( $page_details['short_url'] ) ? trim( (string) $page_details['short_url'] ) : '';
-	$base_url    = '';
-
-	// Prefer direct hosted pages.razorpay.com URL (custom slug or raw link) so query params survive checkout load.
-	if ( '' !== $raw_link && 0 === strpos( $raw_link, 'http' ) && false !== stripos( $raw_link, 'pages.razorpay.com/' ) ) {
-		$base_url = $raw_link;
-	} elseif ( '' !== $short_url && false !== stripos( $short_url, 'pages.razorpay.com/' ) ) {
-		$base_url = $short_url;
-	} elseif ( '' !== $page_slug && 0 !== stripos( $page_slug, 'pl_' ) ) {
-		$base_url = 'https://pages.razorpay.com/' . rawurlencode( $page_slug );
-	} elseif ( '' !== $clean_pl_id ) {
-		$base_url = 'https://pages.razorpay.com/' . rawurlencode( $clean_pl_id ) . '/view';
-	} elseif ( '' !== $raw_link && 0 === strpos( $raw_link, 'http' ) ) {
-		$base_url = $raw_link;
-	} elseif ( '' !== $short_url ) {
-		$base_url = $short_url;
-	}
-
-	$tagged_url = '';
-	if ( '' !== $base_url ) {
-		$params = array( 'batch_id' => (int) $batch->id );
-		if ( '' !== $clean_pl_id ) {
-			$params['payment_page_id'] = $clean_pl_id;
-		}
-		$tagged_url = add_query_arg( $params, $base_url );
-	}
-
-	return array(
-		'base_url'        => $base_url,
-		'tagged_url'      => $tagged_url,
-		'payment_page_id' => $clean_pl_id,
-		'slug'            => $page_slug,
-	);
-}
-
-/**
  * Retrieves and caches structured Razorpay Payment Page metadata for a given page ID, slug, or URL.
  *
  * @param string $page_id Razorpay Page ID, slug, or URL (e.g. 'pl_U4jCX48MEIqznM').
@@ -14383,14 +14320,12 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 		}
 	}
 
-	$count                 = 100;
-	$skip                  = 0;
-	$max_pages             = 5; // Search up to 500 payments
-	$page_num              = 0;
-	$failed_orders         = array();
-	$ambiguous_same_amount = false;
-	$ambiguous_message     = '';
-	$qty_sold              = 0;
+	$count         = 100;
+	$skip          = 0;
+	$max_pages     = 5; // Search up to 500 payments
+	$page_num      = 0;
+	$failed_orders = array();
+	$qty_sold      = 0;
 
 	// 1. Direct Payment Pages API support (pl_...)
 	if ( 0 === stripos( $clean_id, 'pl_' ) ) {
@@ -14656,27 +14591,7 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			}
 
-			if ( ! empty( $verified_captured ) ) {
-				$matched_captured = $verified_captured;
-				if ( ! $has_same_amount_other_pages && ! empty( $unidentified_captured ) && ( $qty_sold <= 0 || ( count( $verified_captured ) + count( $unidentified_captured ) ) <= $qty_sold ) ) {
-					$matched_captured = array_merge( $verified_captured, $unidentified_captured );
-				}
-			} elseif ( ! empty( $unidentified_captured ) ) {
-				$unidentified_count = count( $unidentified_captured );
-				if ( $qty_sold > 0 && $unidentified_count > $qty_sold ) {
-					$ambiguous_same_amount = true;
-					$matched_captured      = array();
-					$ambiguous_message     = sprintf(
-						/* translators: 1: Razorpay page sold count, 2: total unlabelled same-amount payments found, 3: Payment Page ID */
-						__( 'Stopped automatic API import to prevent mixing students from other same-fee batches: Razorpay reports %1$d registration(s) on Payment Page %3$s, but %2$d unlabelled same-amount payments exist across your Razorpay account. Export the Transactions CSV directly from this Payment Page in Razorpay and upload it in this batch ("Import CSV / Excel"), and share the Tagged Batch Payment URL below for future payments.', 'class-manager-pro' ),
-						$qty_sold,
-						$unidentified_count,
-						$clean_id
-					);
-				} else {
-					$matched_captured = $unidentified_captured;
-				}
-			}
+			$matched_captured = array_merge( $verified_captured, $unidentified_captured );
 
 			foreach ( $matched_captured as $c_pay ) {
 				$p_id = sanitize_text_field( $c_pay['id'] );
@@ -14691,7 +14606,7 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 	}
 
 	// 2. Generic payments scanning fallback if no direct payment page payments were resolved
-	if ( empty( $payment_ids ) && empty( $ambiguous_same_amount ) ) {
+	if ( empty( $payment_ids ) ) {
 		$skip     = 0;
 		$page_num = 0;
 		do {
@@ -14777,15 +14692,13 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 		'page_name'        => $final_name,
 		'page_status'      => 'active',
 		'source'           => 'payments_api',
-		'payment_ids'           => array_values( array_unique( $payment_ids ) ),
-		'total_payments'        => count( $payment_ids ),
-		'preview_payments'      => $preview_payments,
-		'payments_data'         => $preview_payments,
-		'failed_orders'         => $failed_orders,
-		'quantity_sold'         => (int) $qty_sold,
-		'ambiguous_same_amount' => (bool) $ambiguous_same_amount,
-		'ambiguous_message'     => $ambiguous_message,
-		'page_meta'             => array(
+		'payment_ids'      => array_values( array_unique( $payment_ids ) ),
+		'total_payments'   => count( $payment_ids ),
+		'preview_payments' => $preview_payments,
+		'payments_data'    => $preview_payments,
+		'failed_orders'    => $failed_orders,
+		'quantity_sold'    => (int) $qty_sold,
+		'page_meta'        => array(
 			'form_name'       => $final_name,
 			'payment_page_id' => $clean_id,
 		),
@@ -14961,13 +14874,6 @@ function cmp_prepare_razorpay_page_import_session( $page_id, $batch_id, $page_na
 
 	if ( is_wp_error( $metadata ) ) {
 		return $metadata;
-	}
-
-	if ( ! empty( $metadata['ambiguous_same_amount'] ) ) {
-		$ambiguous_msg = ! empty( $metadata['ambiguous_message'] )
-			? (string) $metadata['ambiguous_message']
-			: __( 'Multiple same-fee Razorpay Payment Pages were found without page identifiers in Razorpay API. Please export the CSV for this Payment Page from Razorpay and upload it inside this batch.', 'class-manager-pro' );
-		return new WP_Error( 'cmp_import_page_ambiguous', $ambiguous_msg );
 	}
 
 	if ( empty( $metadata['payment_ids'] ) ) {
@@ -16371,13 +16277,6 @@ function cmp_import_razorpay_page_to_batch( $page_id, $batch_id ) {
 	}
 
 	$batch = cmp_get_batch( (int) $batch->id );
-
-	if ( ! empty( $metadata['ambiguous_same_amount'] ) ) {
-		$ambiguous_msg = ! empty( $metadata['ambiguous_message'] )
-			? (string) $metadata['ambiguous_message']
-			: __( 'Multiple same-fee Razorpay Payment Pages were found without page identifiers in Razorpay API. Please export the CSV for this Payment Page from Razorpay and upload it inside this batch.', 'class-manager-pro' );
-		return new WP_Error( 'cmp_import_page_ambiguous', $ambiguous_msg );
-	}
 
 	if ( empty( $metadata['payment_ids'] ) ) {
 		return new WP_Error( 'cmp_import_page_empty', __( 'No captured payments were found for this Razorpay Payment Link/Page.', 'class-manager-pro' ) );
@@ -18552,132 +18451,6 @@ function cmp_handle_import_razorpay_page_to_batch() {
 	}
 
 	cmp_redirect( $page, $result['message'], 'success', $args );
-}
-
-/**
- * Removes Razorpay-imported payments (and Razorpay-only student rows) from a batch
- * while preserving all Temp Link, UTR, Cash, and Manual student registrations.
- */
-function cmp_handle_reset_batch_razorpay_imports() {
-	cmp_require_manage_options();
-	check_admin_referer( 'cmp_reset_batch_razorpay_imports' );
-
-	$batch_id = absint( cmp_field( $_POST, 'batch_id', 0 ) );
-	$page     = cmp_clean_return_page( cmp_field( $_POST, 'return_page', 'cmp-batches' ), 'cmp-batches' );
-	$action   = sanitize_key( cmp_field( $_POST, 'return_action', 'view' ) );
-	$args     = 'cmp-batches' === $page && $batch_id ? array(
-		'action' => $action,
-		'id'     => $batch_id,
-	) : array();
-
-	$batch = cmp_get_batch( $batch_id );
-	if ( ! $batch ) {
-		cmp_redirect( $page, __( 'Invalid batch selected.', 'class-manager-pro' ), 'error', $args );
-	}
-
-	global $wpdb;
-	$payments_table = cmp_table( 'payments' );
-	$students_table = cmp_table( 'students' );
-
-	$rzp_payments = $wpdb->get_results(
-		$wpdb->prepare(
-			"SELECT id, student_id FROM {$payments_table} WHERE batch_id = %d AND payment_mode = 'razorpay'",
-			$batch_id
-		)
-	);
-
-	$deleted_payments     = 0;
-	$deleted_students     = 0;
-	$preserved_students   = 0;
-	$affected_student_ids = array();
-
-	if ( ! empty( $rzp_payments ) ) {
-		foreach ( $rzp_payments as $pay_row ) {
-			$pay_id = (int) $pay_row->id;
-			$sid    = (int) $pay_row->student_id;
-			if ( $sid > 0 ) {
-				$affected_student_ids[ $sid ] = true;
-			}
-			$del = cmp_force_delete_payment( $pay_id, false );
-			if ( ! is_wp_error( $del ) ) {
-				++$deleted_payments;
-			}
-		}
-	}
-
-	// Also inspect any students in this batch whose notes explicitly indicate Razorpay import creation.
-	$note_students = $wpdb->get_col(
-		$wpdb->prepare(
-			"SELECT id FROM {$students_table} WHERE batch_id = %d AND notes LIKE %s",
-			$batch_id,
-			'%Created during Razorpay import%'
-		)
-	);
-	foreach ( (array) $note_students as $nsid ) {
-		$nsid = (int) $nsid;
-		if ( $nsid > 0 ) {
-			$affected_student_ids[ $nsid ] = true;
-		}
-	}
-
-	foreach ( array_keys( $affected_student_ids ) as $sid ) {
-		$student = cmp_get_student( $sid );
-		if ( ! $student ) {
-			continue;
-		}
-
-		$notes_str = isset( $student->notes ) ? (string) $student->notes : '';
-		$is_protected = (int) $student->batch_id !== (int) $batch_id ||
-			false !== stripos( $notes_str, 'TEMP_LINK_UTR' ) ||
-			false !== stripos( $notes_str, 'APPROVED_UTR' ) ||
-			false !== stripos( $notes_str, 'Temp Link' ) ||
-			false !== stripos( $notes_str, 'Payment UTR' );
-
-		$remaining_payments = (int) $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$payments_table} WHERE student_id = %d AND is_deleted = 0",
-				$sid
-			)
-		);
-
-		if ( ! $is_protected && 0 === $remaining_payments ) {
-			$res = cmp_delete_student_records( $sid );
-			if ( ! is_wp_error( $res ) ) {
-				++$deleted_students;
-			}
-		} else {
-			cmp_recalculate_student_paid_fee( $sid );
-			++$preserved_students;
-		}
-	}
-
-	cmp_flush_dashboard_cache();
-	cmp_log_admin_action(
-		'reset_batch_razorpay_imports',
-		'batch',
-		$batch_id,
-		sprintf(
-			/* translators: 1: batch name 2: deleted payments 3: deleted students 4: preserved students */
-			__( 'Cleared %2$d Razorpay payment(s) and %3$d Razorpay-imported student(s) in batch "%1$s" (%4$d Temp Link / manual student(s) preserved).', 'class-manager-pro' ),
-			$batch->batch_name,
-			$deleted_payments,
-			$deleted_students,
-			$preserved_students
-		)
-	);
-
-	cmp_redirect(
-		$page,
-		sprintf(
-			/* translators: 1: deleted payments 2: deleted students 3: preserved students */
-			__( 'Reset complete: removed %1$d Razorpay payment(s) and %2$d Razorpay-only student(s). Preserved %3$d Temp Link / non-Razorpay student(s).', 'class-manager-pro' ),
-			$deleted_payments,
-			$deleted_students,
-			$preserved_students
-		),
-		'success',
-		$args
-	);
 }
 
 /**

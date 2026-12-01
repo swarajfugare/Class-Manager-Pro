@@ -12397,9 +12397,282 @@ function cmp_extract_all_razorpay_references( $payment = array(), $payment_link 
 }
 
 /**
- * Retrieves and caches structured Razorpay Payment Page metadata for a given page ID or URL.
+ * Fetches all Razorpay Payment Pages (paginated, static + short-lived cached).
  *
- * @param string $page_id Razorpay Page ID or URL (e.g. 'pl_U4jCX48MEIqznM').
+ * @param bool $force_refresh Bypass request/transient cache.
+ * @return array
+ */
+function cmp_get_all_razorpay_payment_pages( $force_refresh = false ) {
+	static $memory_cache = null;
+
+	if ( ! $force_refresh && is_array( $memory_cache ) ) {
+		return $memory_cache;
+	}
+
+	$cache_key = 'cmp_rzp_all_pages_v1';
+	if ( ! $force_refresh ) {
+		$cached = get_transient( $cache_key );
+		if ( is_array( $cached ) ) {
+			$memory_cache = $cached;
+			return $cached;
+		}
+	}
+
+	$all_pages = array();
+	$skip      = 0;
+	$page_num  = 0;
+
+	do {
+		$res = cmp_razorpay_api_get(
+			'payment_pages',
+			array(
+				'count' => 100,
+				'skip'  => $skip,
+			),
+			array( 'timeout' => 15 )
+		);
+
+		if ( is_wp_error( $res ) || empty( $res['items'] ) || ! is_array( $res['items'] ) ) {
+			break;
+		}
+
+		foreach ( $res['items'] as $item ) {
+			if ( is_array( $item ) && ! empty( $item['id'] ) ) {
+				$all_pages[ (string) $item['id'] ] = $item;
+			}
+		}
+
+		if ( count( $res['items'] ) < 100 ) {
+			break;
+		}
+
+		$skip += count( $res['items'] );
+		++$page_num;
+	} while ( $page_num < 10 );
+
+	$result = array_values( $all_pages );
+	if ( ! empty( $result ) ) {
+		$memory_cache = $result;
+		set_transient( $cache_key, $result, 120 );
+	}
+
+	return $result;
+}
+
+/**
+ * Matches a URL, slug, ID, or title against Razorpay's Payment Pages collection.
+ *
+ * @param string $reference Raw reference (pl_..., custom slug, short_url, pages.razorpay.com URL, or title).
+ * @param string $page_name Optional title hint.
+ * @return array|null
+ */
+function cmp_find_razorpay_payment_page_in_collection( $reference, $page_name = '' ) {
+	$reference = trim( sanitize_text_field( (string) $reference ) );
+	$page_name = cmp_clean_title_text( $page_name );
+
+	if ( '' === $reference && '' === $page_name ) {
+		return null;
+	}
+
+	$norm       = cmp_normalize_razorpay_page_reference( $reference );
+	$candidates = array_values(
+		array_unique(
+			array_filter(
+				array(
+					$norm['payment_page_id'],
+					$norm['page_slug'],
+					$norm['url'],
+					$reference,
+					$page_name,
+				)
+			)
+		)
+	);
+
+	// Also extract path tail for URLs if different from segments[0]
+	if ( '' !== $norm['url'] ) {
+		$url_path = trim( (string) wp_parse_url( $norm['url'], PHP_URL_PATH ), '/' );
+		if ( '' !== $url_path ) {
+			$url_segs = array_values( array_filter( explode( '/', $url_path ), 'strlen' ) );
+			if ( ! empty( $url_segs ) ) {
+				$candidates[] = sanitize_text_field( $url_segs[0] );
+				$tail         = sanitize_text_field( end( $url_segs ) );
+				if ( 'view' !== strtolower( $tail ) ) {
+					$candidates[] = $tail;
+				}
+			}
+		}
+		$candidates[] = rtrim( strtolower( $norm['url'] ), '/' );
+	}
+	$candidates = array_values( array_unique( array_filter( $candidates ) ) );
+
+	$all_pages = cmp_get_all_razorpay_payment_pages();
+
+	foreach ( $all_pages as $rp ) {
+		$rp_id        = isset( $rp['id'] ) ? trim( (string) $rp['id'] ) : '';
+		$rp_slug      = isset( $rp['slug'] ) ? trim( (string) $rp['slug'] ) : '';
+		$rp_title     = isset( $rp['title'] ) ? trim( (string) $rp['title'] ) : '';
+		$rp_short_url = isset( $rp['short_url'] ) ? rtrim( trim( (string) $rp['short_url'] ), '/' ) : '';
+		$rp_short_seg = '';
+		if ( '' !== $rp_short_url ) {
+			$s_path = trim( (string) wp_parse_url( $rp_short_url, PHP_URL_PATH ), '/' );
+			$s_segs = '' !== $s_path ? array_values( array_filter( explode( '/', $s_path ), 'strlen' ) ) : array();
+			if ( ! empty( $s_segs ) ) {
+				$rp_short_seg = 'view' === strtolower( (string) end( $s_segs ) ) ? (string) $s_segs[0] : (string) end( $s_segs );
+			}
+		}
+
+		foreach ( $candidates as $cand ) {
+			if (
+				( '' !== $rp_id && 0 === strcasecmp( $cand, $rp_id ) ) ||
+				( '' !== $rp_slug && 0 === strcasecmp( $cand, $rp_slug ) ) ||
+				( '' !== $rp_short_url && 0 === strcasecmp( rtrim( $cand, '/' ), $rp_short_url ) ) ||
+				( '' !== $rp_short_seg && 0 === strcasecmp( $cand, $rp_short_seg ) ) ||
+				( '' !== $rp_title && 0 === strcasecmp( $cand, $rp_title ) )
+			) {
+				return $rp;
+			}
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Checks if a payment strictly belongs to a DIFFERENT Razorpay Payment Page based on explicit
+ * structured identifiers (never via broad raw-JSON substring matching).
+ *
+ * @param array $payment Razorpay payment entity.
+ * @param array $other_page Normalized descriptor of another Payment Page.
+ * @param array $target_titles Titles belonging to the current target page.
+ * @return bool
+ */
+function cmp_payment_strictly_belongs_to_other_page( $payment, $other_page, $target_titles = array() ) {
+	if ( ! is_array( $payment ) || ! is_array( $other_page ) ) {
+		return false;
+	}
+
+	$op_id        = isset( $other_page['id'] ) ? trim( (string) $other_page['id'] ) : '';
+	$op_slug      = isset( $other_page['slug'] ) ? trim( (string) $other_page['slug'] ) : '';
+	$op_short_url = isset( $other_page['short_url'] ) ? rtrim( trim( (string) $other_page['short_url'] ), '/' ) : '';
+	$op_titles    = isset( $other_page['exact_titles'] ) && is_array( $other_page['exact_titles'] ) ? $other_page['exact_titles'] : array();
+	$notes        = isset( $payment['notes'] ) && is_array( $payment['notes'] ) ? $payment['notes'] : array();
+
+	if ( '' !== $op_id ) {
+		foreach ( array( 'payment_page_id', 'page_id', 'razorpay_page_id', 'payment_link_id' ) as $ref_key ) {
+			if ( ! empty( $notes[ $ref_key ] ) && is_scalar( $notes[ $ref_key ] ) && 0 === strcasecmp( trim( (string) $notes[ $ref_key ] ), $op_id ) ) {
+				return true;
+			}
+		}
+		if ( ! empty( $payment['payment_link_id'] ) && 0 === strcasecmp( trim( (string) $payment['payment_link_id'] ), $op_id ) ) {
+			return true;
+		}
+	}
+
+	if ( '' !== $op_slug && ! empty( $notes['page_slug'] ) && is_scalar( $notes['page_slug'] ) && 0 === strcasecmp( trim( (string) $notes['page_slug'] ), $op_slug ) ) {
+		return true;
+	}
+
+	if ( '' !== $op_short_url ) {
+		foreach ( array( 'payment_page_url', 'short_url' ) as $url_key ) {
+			if ( ! empty( $notes[ $url_key ] ) && is_scalar( $notes[ $url_key ] ) && 0 === strcasecmp( rtrim( trim( (string) $notes[ $url_key ] ), '/' ), $op_short_url ) ) {
+				return true;
+			}
+		}
+	}
+
+	// Only match title strictly on description or explicit page_name/form_name when it differs from target page's own titles
+	$target_lower = array_map( 'strtolower', array_filter( array_map( 'trim', $target_titles ) ) );
+	$cand_titles  = array();
+	if ( ! empty( $payment['description'] ) && is_scalar( $payment['description'] ) ) {
+		$cand_titles[] = trim( (string) $payment['description'] );
+	}
+	foreach ( array( 'form_name', 'page_name', 'payment_page_name' ) as $tkey ) {
+		if ( ! empty( $notes[ $tkey ] ) && is_scalar( $notes[ $tkey ] ) ) {
+			$cand_titles[] = trim( (string) $notes[ $tkey ] );
+		}
+	}
+
+	foreach ( $cand_titles as $ct ) {
+		if ( '' === $ct || in_array( strtolower( $ct ), $target_lower, true ) ) {
+			continue;
+		}
+		foreach ( $op_titles as $ot ) {
+			if ( strlen( $ot ) >= 4 && 0 === strcasecmp( $ct, $ot ) ) {
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Builds the exact shareable Razorpay Payment Page URL (supporting custom slugs) with optional batch tracking params.
+ *
+ * @param object     $batch Batch row.
+ * @param array|null $page_details Optional resolved page details from cmp_get_cached_razorpay_page_details().
+ * @return array Keys: 'base_url', 'tagged_url', 'payment_page_id', 'slug'
+ */
+function cmp_build_batch_razorpay_payment_url( $batch, $page_details = null ) {
+	if ( ! $batch ) {
+		return array(
+			'base_url'        => '',
+			'tagged_url'      => '',
+			'payment_page_id' => '',
+			'slug'            => '',
+		);
+	}
+
+	$raw_page_ref = ! empty( $batch->razorpay_page_id ) ? trim( (string) $batch->razorpay_page_id ) : '';
+	$raw_link     = ! empty( $batch->razorpay_link ) ? trim( (string) $batch->razorpay_link ) : '';
+
+	if ( ! is_array( $page_details ) && '' !== $raw_page_ref && function_exists( 'cmp_get_cached_razorpay_page_details' ) ) {
+		$page_details = cmp_get_cached_razorpay_page_details( $raw_page_ref );
+	}
+
+	$norm_ref    = cmp_normalize_razorpay_page_reference( '' !== $raw_page_ref ? $raw_page_ref : $raw_link );
+	$clean_pl_id = ! empty( $page_details['id'] ) ? (string) $page_details['id'] : ( ! empty( $norm_ref['payment_page_id'] ) ? (string) $norm_ref['payment_page_id'] : '' );
+	$page_slug   = ! empty( $page_details['slug'] ) ? trim( (string) $page_details['slug'] ) : ( ! empty( $norm_ref['page_slug'] ) ? trim( (string) $norm_ref['page_slug'] ) : '' );
+	$short_url   = ! empty( $page_details['short_url'] ) ? trim( (string) $page_details['short_url'] ) : '';
+	$base_url    = '';
+
+	// Prefer direct hosted pages.razorpay.com URL (custom slug or raw link) so query params survive checkout load.
+	if ( '' !== $raw_link && 0 === strpos( $raw_link, 'http' ) && false !== stripos( $raw_link, 'pages.razorpay.com/' ) ) {
+		$base_url = $raw_link;
+	} elseif ( '' !== $short_url && false !== stripos( $short_url, 'pages.razorpay.com/' ) ) {
+		$base_url = $short_url;
+	} elseif ( '' !== $page_slug && 0 !== stripos( $page_slug, 'pl_' ) ) {
+		$base_url = 'https://pages.razorpay.com/' . rawurlencode( $page_slug );
+	} elseif ( '' !== $clean_pl_id ) {
+		$base_url = 'https://pages.razorpay.com/' . rawurlencode( $clean_pl_id ) . '/view';
+	} elseif ( '' !== $raw_link && 0 === strpos( $raw_link, 'http' ) ) {
+		$base_url = $raw_link;
+	} elseif ( '' !== $short_url ) {
+		$base_url = $short_url;
+	}
+
+	$tagged_url = '';
+	if ( '' !== $base_url ) {
+		$params = array( 'batch_id' => (int) $batch->id );
+		if ( '' !== $clean_pl_id ) {
+			$params['payment_page_id'] = $clean_pl_id;
+		}
+		$tagged_url = add_query_arg( $params, $base_url );
+	}
+
+	return array(
+		'base_url'        => $base_url,
+		'tagged_url'      => $tagged_url,
+		'payment_page_id' => $clean_pl_id,
+		'slug'            => $page_slug,
+	);
+}
+
+/**
+ * Retrieves and caches structured Razorpay Payment Page metadata for a given page ID, slug, or URL.
+ *
+ * @param string $page_id Razorpay Page ID, slug, or URL (e.g. 'pl_U4jCX48MEIqznM').
  * @param bool   $force_refresh Bypass transient cache to read fresh live counters.
  * @return array
  */
@@ -12423,16 +12696,16 @@ function cmp_get_cached_razorpay_page_details( $page_id, $force_refresh = false 
 	}
 
 	$norm     = cmp_normalize_razorpay_page_reference( $page_id );
-	$clean_id = ! empty( $norm['payment_page_id'] ) ? $norm['payment_page_id'] : $page_id;
+	$clean_id = ! empty( $norm['payment_page_id'] ) ? $norm['payment_page_id'] : ( ! empty( $norm['page_slug'] ) ? $norm['page_slug'] : $page_id );
 	if ( preg_match( '/\b(pl_[A-Za-z0-9_]+)\b/i', $clean_id, $m ) ) {
 		$clean_id = $m[1];
 	}
 
-	if ( 0 === stripos( $clean_id, 'plink_' ) ) {
+	if ( 0 === stripos( $clean_id, 'plink_' ) || ! empty( $norm['payment_link_id'] ) ) {
 		return $empty;
 	}
 
-	$cache_key = 'cmp_rzp_pg_details_' . md5( strtolower( $clean_id ) );
+	$cache_key = 'cmp_rzp_pg_details_' . md5( strtolower( $page_id . '|' . $clean_id ) );
 	if ( ! $force_refresh ) {
 		$cached = get_transient( $cache_key );
 		if ( is_array( $cached ) && isset( $cached['id'] ) ) {
@@ -12450,22 +12723,21 @@ function cmp_get_cached_razorpay_page_details( $page_id, $force_refresh = false 
 		}
 	}
 
-	// Fallback: match slug/title in payment_pages collection if not resolved directly
+	// Fallback 1: search full paginated payment_pages collection by slug, short_url, URL, or title
 	if ( ! $page_data ) {
-		$rzp_pages = cmp_razorpay_api_get( 'payment_pages', array( 'count' => 100 ), array( 'timeout' => 15 ) );
-		if ( ! is_wp_error( $rzp_pages ) && isset( $rzp_pages['items'] ) && is_array( $rzp_pages['items'] ) ) {
-			foreach ( $rzp_pages['items'] as $rp ) {
-				if ( empty( $rp['id'] ) ) {
-					continue;
-				}
-				$rp_id    = sanitize_text_field( (string) $rp['id'] );
-				$rp_slug  = isset( $rp['slug'] ) ? trim( (string) $rp['slug'] ) : '';
-				$rp_title = isset( $rp['title'] ) ? trim( (string) $rp['title'] ) : '';
+		$matched_rp = cmp_find_razorpay_payment_page_in_collection( $page_id );
+		if ( is_array( $matched_rp ) && ! empty( $matched_rp['id'] ) ) {
+			$page_data = $matched_rp;
+		}
+	}
 
-				if ( 0 === strcasecmp( $rp_id, $clean_id ) || ( '' !== $rp_slug && 0 === strcasecmp( $rp_slug, $clean_id ) ) || ( '' !== $rp_title && 0 === strcasecmp( $rp_title, $clean_id ) ) ) {
-					$page_data = $rp;
-					break;
-				}
+	// Fallback 2: resolve custom slug / rzp.io short URL via public page metadata -> fetch pl_... API details
+	if ( ! $page_data ) {
+		$pub_meta = cmp_get_razorpay_public_page_metadata( $page_id );
+		if ( ! empty( $pub_meta['payment_page_id'] ) && 0 === stripos( $pub_meta['payment_page_id'], 'pl_' ) ) {
+			$res = cmp_razorpay_api_get( 'payment_pages/' . rawurlencode( $pub_meta['payment_page_id'] ), array(), array( 'timeout' => 15 ) );
+			if ( ! is_wp_error( $res ) && is_array( $res ) && ! empty( $res['id'] ) ) {
+				$page_data = $res;
 			}
 		}
 	}
@@ -13695,12 +13967,20 @@ function cmp_get_razorpay_public_page_metadata( $reference ) {
 			$title = cmp_clean_title_text( wp_strip_all_tags( html_entity_decode( $matches[1], ENT_QUOTES, 'UTF-8' ) ) );
 		}
 
-		$resolved = cmp_normalize_razorpay_page_reference( $canonical ? $canonical : $url );
+		$resolved   = cmp_normalize_razorpay_page_reference( $canonical ? $canonical : $url );
+		$body_pl_id = '';
+		if ( empty( $resolved['payment_page_id'] ) ) {
+			if ( preg_match( '/"(?:id|payment_page_id)"\s*:\s*"(pl_[A-Za-z0-9]+)"/i', $body, $pl_match ) ) {
+				$body_pl_id = sanitize_text_field( $pl_match[1] );
+			} elseif ( preg_match( '#pages\.razorpay\.com/(pl_[A-Za-z0-9]+)#i', $body, $pl_match ) ) {
+				$body_pl_id = sanitize_text_field( $pl_match[1] );
+			}
+		}
 
 		$result = array(
 			'url'             => esc_url_raw( $url ),
 			'canonical_url'   => $canonical,
-			'payment_page_id' => ! empty( $resolved['payment_page_id'] ) ? $resolved['payment_page_id'] : $normalized['payment_page_id'],
+			'payment_page_id' => ! empty( $resolved['payment_page_id'] ) ? $resolved['payment_page_id'] : ( '' !== $body_pl_id ? $body_pl_id : $normalized['payment_page_id'] ),
 			'page_slug'       => ! empty( $resolved['page_slug'] ) ? $resolved['page_slug'] : $normalized['page_slug'],
 			'title'           => $title,
 		);
@@ -14069,39 +14349,36 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 	$preview_payments = array();
 	$detected_name    = $page_name;
 
-	// Clean page ID from URL or prefix
+	// Clean page ID or custom slug from URL or prefix using normalized parser (handles /<slug>/view and rzp.io/...)
+	$norm_ref = cmp_normalize_razorpay_page_reference( $page_id );
 	$clean_id = $page_id;
-	if ( preg_match( '/\b((?:pl|plink|ppage|page)_[A-Za-z0-9_]+)\b/i', $page_id, $matches ) ) {
+	if ( ! empty( $norm_ref['payment_page_id'] ) ) {
+		$clean_id = $norm_ref['payment_page_id'];
+	} elseif ( ! empty( $norm_ref['payment_link_id'] ) ) {
+		$clean_id = $norm_ref['payment_link_id'];
+	} elseif ( ! empty( $norm_ref['page_slug'] ) ) {
+		$clean_id = $norm_ref['page_slug'];
+	} elseif ( preg_match( '/\b((?:pl|plink|ppage|page)_[A-Za-z0-9_]+)\b/i', $page_id, $matches ) ) {
 		$clean_id = $matches[1];
-	} elseif ( false !== strpos( $page_id, 'pages.razorpay.com/' ) || false !== strpos( $page_id, 'rzp.io/' ) ) {
-		$parts = wp_parse_url( $page_id );
-		$path  = isset( $parts['path'] ) ? trim( $parts['path'], '/' ) : '';
-		$segs  = array_values( array_filter( explode( '/', $path ) ) );
-		if ( ! empty( $segs ) ) {
-			$clean_id = end( $segs );
-		}
 	}
 
-	// If clean_id is not already a pl_ or plink_ ID, try resolving it via payment_pages list
+	// If clean_id is not already a pl_ or plink_ ID, resolve custom slug / URL / title across all pages & public page HTML
+	$resolved_collection_page = null;
 	if ( 0 !== stripos( $clean_id, 'pl_' ) && 0 !== stripos( $clean_id, 'plink_' ) ) {
-		$rzp_pages_lookup = cmp_razorpay_api_get( 'payment_pages', array( 'count' => 100 ) );
-		if ( ! is_wp_error( $rzp_pages_lookup ) && isset( $rzp_pages_lookup['items'] ) && is_array( $rzp_pages_lookup['items'] ) ) {
-			foreach ( $rzp_pages_lookup['items'] as $lookup_page ) {
-				$lp_slug  = isset( $lookup_page['slug'] ) ? trim( (string) $lookup_page['slug'] ) : '';
-				$lp_title = isset( $lookup_page['title'] ) ? trim( (string) $lookup_page['title'] ) : '';
-				$lp_id    = isset( $lookup_page['id'] ) ? trim( (string) $lookup_page['id'] ) : '';
-
-				if ( '' !== $lp_id && (
-					0 === strcasecmp( $clean_id, $lp_slug ) ||
-					0 === strcasecmp( $clean_id, $lp_title ) ||
-					( '' !== $page_name && 0 === strcasecmp( $page_name, $lp_title ) )
-				) ) {
-					$clean_id = $lp_id;
-					if ( '' === $detected_name && '' !== $lp_title ) {
-						$detected_name = $lp_title;
-					}
-					break;
-				}
+		$matched_page = cmp_find_razorpay_payment_page_in_collection( $page_id, $page_name );
+		if ( is_array( $matched_page ) && ! empty( $matched_page['id'] ) ) {
+			$resolved_collection_page = $matched_page;
+			$clean_id                 = sanitize_text_field( (string) $matched_page['id'] );
+			if ( '' === $detected_name && ! empty( $matched_page['title'] ) ) {
+				$detected_name = sanitize_text_field( (string) $matched_page['title'] );
+			}
+		} else {
+			$public_meta = cmp_get_razorpay_public_page_metadata( $page_id );
+			if ( ! empty( $public_meta['payment_page_id'] ) && 0 === stripos( $public_meta['payment_page_id'], 'pl_' ) ) {
+				$clean_id = sanitize_text_field( (string) $public_meta['payment_page_id'] );
+			}
+			if ( '' === $detected_name && ! empty( $public_meta['title'] ) ) {
+				$detected_name = sanitize_text_field( (string) $public_meta['title'] );
 			}
 		}
 	}
@@ -14117,7 +14394,9 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 
 	// 1. Direct Payment Pages API support (pl_...)
 	if ( 0 === stripos( $clean_id, 'pl_' ) ) {
-		$page_data = cmp_razorpay_api_get( 'payment_pages/' . rawurlencode( $clean_id ) );
+		$page_data = is_array( $resolved_collection_page ) && ! empty( $resolved_collection_page['payment_page_items'] )
+			? $resolved_collection_page
+			: cmp_razorpay_api_get( 'payment_pages/' . rawurlencode( $clean_id ) );
 
 		if ( ! is_wp_error( $page_data ) && is_array( $page_data ) && ! empty( $page_data['id'] ) ) {
 			$page_title     = ! empty( $page_data['title'] ) ? sanitize_text_field( $page_data['title'] ) : '';
@@ -14157,67 +14436,46 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 			$unit_amount   = ! empty( $item_amounts[0] ) ? (int) $item_amounts[0] : 0;
 			$target_titles = array_values( array_unique( array_filter( array_merge( array( $page_name, $page_title ), $item_titles ) ) ) );
 
-			// Discover other Razorpay Payment Pages to prevent mixing unlabelled same-amount payments.
-			$other_pages                = array();
+			// Discover other Razorpay Payment Pages using cached paginated list (strict ID/slug/exact title matching only).
+			$other_pages                 = array();
 			$has_same_amount_other_pages = false;
-			$all_pages_res              = cmp_razorpay_api_get( 'payment_pages', array( 'count' => 100 ) );
-			if ( ! is_wp_error( $all_pages_res ) && isset( $all_pages_res['items'] ) && is_array( $all_pages_res['items'] ) ) {
-				foreach ( $all_pages_res['items'] as $op ) {
-					if ( ! is_array( $op ) || empty( $op['id'] ) || 0 === strcasecmp( (string) $op['id'], $clean_id ) ) {
-						continue;
-					}
-					$op_titles = array();
-					if ( ! empty( $op['title'] ) ) {
-						$op_titles[] = sanitize_text_field( $op['title'] );
-					}
-					if ( ! empty( $op['payment_page_items'] ) && is_array( $op['payment_page_items'] ) ) {
-						foreach ( $op['payment_page_items'] as $op_item ) {
-							if ( ! empty( $op_item['item']['amount'] ) && in_array( (int) $op_item['item']['amount'], $item_amounts, true ) ) {
-								$has_same_amount_other_pages = true;
-							}
-							if ( ! empty( $op_item['item']['name'] ) ) {
-								$op_titles[] = sanitize_text_field( $op_item['item']['name'] );
-							}
+			$all_pages_list              = cmp_get_all_razorpay_payment_pages();
+			foreach ( $all_pages_list as $op ) {
+				if ( ! is_array( $op ) || empty( $op['id'] ) || 0 === strcasecmp( (string) $op['id'], $clean_id ) ) {
+					continue;
+				}
+				$op_titles = array();
+				if ( ! empty( $op['title'] ) ) {
+					$op_titles[] = sanitize_text_field( $op['title'] );
+				}
+				$op_qty_sold    = 0;
+				$op_same_amount = false;
+				if ( ! empty( $op['payment_page_items'] ) && is_array( $op['payment_page_items'] ) ) {
+					foreach ( $op['payment_page_items'] as $op_item ) {
+						if ( ! empty( $op_item['quantity_sold'] ) ) {
+							$op_qty_sold += (int) $op_item['quantity_sold'];
+						}
+						if ( ! empty( $op_item['item']['amount'] ) && in_array( (int) $op_item['item']['amount'], $item_amounts, true ) ) {
+							$op_same_amount = true;
+						}
+						if ( ! empty( $op_item['item']['name'] ) ) {
+							$op_titles[] = sanitize_text_field( $op_item['item']['name'] );
 						}
 					}
-					$other_pages[] = array(
-						'id'        => sanitize_text_field( $op['id'] ),
-						'slug'      => ! empty( $op['slug'] ) ? sanitize_text_field( $op['slug'] ) : '',
-						'short_url' => ! empty( $op['short_url'] ) ? trim( (string) $op['short_url'] ) : '',
-						'titles'    => array_values( array_unique( array_filter( $op_titles ) ) ),
-					);
 				}
+				$op_status = isset( $op['status'] ) ? strtolower( trim( (string) $op['status'] ) ) : 'active';
+				if ( $op_same_amount && ( 'active' === $op_status || $op_qty_sold > 0 ) ) {
+					$has_same_amount_other_pages = true;
+				}
+				$other_pages[] = array(
+					'id'           => sanitize_text_field( $op['id'] ),
+					'slug'         => ! empty( $op['slug'] ) ? sanitize_text_field( $op['slug'] ) : '',
+					'short_url'    => ! empty( $op['short_url'] ) ? trim( (string) $op['short_url'] ) : '',
+					'exact_titles' => array_values( array_unique( array_filter( $op_titles ) ) ),
+				);
 			}
 
 			$from_ts = $created_at > 0 ? ( $created_at - 120 ) : 0;
-
-			// Index orders so receipt/order notes can verify payment page ownership when available.
-			$orders_by_id = array();
-			$o_skip       = 0;
-			$o_page_num   = 0;
-			do {
-				$order_params = array(
-					'count' => 100,
-					'skip'  => $o_skip,
-				);
-				if ( $from_ts > 0 ) {
-					$order_params['from'] = $from_ts;
-				}
-				$orders_res = cmp_razorpay_api_get( 'orders', $order_params );
-				if ( is_wp_error( $orders_res ) || empty( $orders_res['items'] ) || ! is_array( $orders_res['items'] ) ) {
-					break;
-				}
-				foreach ( $orders_res['items'] as $ord ) {
-					if ( is_array( $ord ) && ! empty( $ord['id'] ) ) {
-						$orders_by_id[ (string) $ord['id'] ] = $ord;
-					}
-				}
-				if ( count( $orders_res['items'] ) < 100 ) {
-					break;
-				}
-				$o_skip += count( $orders_res['items'] );
-				++$o_page_num;
-			} while ( $o_page_num < 10 );
 
 			$verified_captured     = array();
 			$unidentified_captured = array();
@@ -14268,26 +14526,11 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 						continue;
 					}
 
-					// Augment payment with its Razorpay Order metadata (receipt/notes) for matching only.
-					$augmented_payment = $pay_item;
-					$order_notes       = array();
-					if ( ! empty( $pay_item['order_id'] ) && isset( $orders_by_id[ $pay_item['order_id'] ] ) ) {
-						$ord         = $orders_by_id[ $pay_item['order_id'] ];
-						$order_notes = isset( $ord['notes'] ) && is_array( $ord['notes'] ) ? $ord['notes'] : array();
-						if ( ! empty( $ord['receipt'] ) ) {
-							$order_notes['order_receipt'] = sanitize_text_field( $ord['receipt'] );
-						}
-						if ( ! empty( $order_notes ) ) {
-							$augmented_payment['notes'] = array_merge( $order_notes, $p_notes );
-						}
-					}
-
-					$merged_notes = isset( $augmented_payment['notes'] ) && is_array( $augmented_payment['notes'] ) ? $augmented_payment['notes'] : $p_notes;
-					$p_page_ref   = '';
-					if ( ! empty( $merged_notes['payment_page_id'] ) ) {
-						$p_page_ref = sanitize_text_field( $merged_notes['payment_page_id'] );
-					} elseif ( ! empty( $merged_notes['page_id'] ) ) {
-						$p_page_ref = sanitize_text_field( $merged_notes['page_id'] );
+					$p_page_ref = '';
+					if ( ! empty( $p_notes['payment_page_id'] ) ) {
+						$p_page_ref = sanitize_text_field( $p_notes['payment_page_id'] );
+					} elseif ( ! empty( $p_notes['page_id'] ) ) {
+						$p_page_ref = sanitize_text_field( $p_notes['page_id'] );
 					}
 					if ( '' !== $p_page_ref && 0 !== strcasecmp( $p_page_ref, $clean_id ) ) {
 						continue;
@@ -14295,11 +14538,7 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 
 					$belongs_to_other_page = false;
 					foreach ( $other_pages as $op ) {
-						if (
-							cmp_payment_matches_reference_or_title( $augmented_payment, $op['id'], $op['titles'] ) ||
-							( '' !== $op['slug'] && cmp_payment_matches_reference_or_title( $augmented_payment, $op['slug'] ) ) ||
-							( '' !== $op['short_url'] && cmp_payment_matches_reference_or_title( $augmented_payment, $op['short_url'] ) )
-						) {
+						if ( cmp_payment_strictly_belongs_to_other_page( $pay_item, $op, $target_titles ) ) {
 							$belongs_to_other_page = true;
 							break;
 						}
@@ -14309,9 +14548,9 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 					}
 
 					$is_explicit_match = ( '' !== $p_page_ref && 0 === strcasecmp( $p_page_ref, $clean_id ) ) ||
-						cmp_payment_matches_reference_or_title( $augmented_payment, $clean_id, $target_titles ) ||
-						( '' !== $page_slug && cmp_payment_matches_reference_or_title( $augmented_payment, $page_slug ) ) ||
-						( '' !== $page_short_url && cmp_payment_matches_reference_or_title( $augmented_payment, $page_short_url ) );
+						cmp_payment_matches_reference_or_title( $pay_item, $clean_id, $target_titles ) ||
+						( strlen( $page_slug ) >= 4 && cmp_payment_matches_reference_or_title( $pay_item, $page_slug ) ) ||
+						( '' !== $page_short_url && cmp_payment_matches_reference_or_title( $pay_item, $page_short_url ) );
 
 					$p_status = isset( $pay_item['status'] ) ? strtolower( trim( (string) $pay_item['status'] ) ) : '';
 
@@ -14336,6 +14575,87 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				++$page_num;
 			} while ( $page_num < $max_pages );
 
+			// Only inspect Razorpay Orders API when unidentified payments need disambiguation (saves API latency on normal imports).
+			if ( ! empty( $unidentified_captured ) && ( $has_same_amount_other_pages || ( $qty_sold > 0 && count( $unidentified_captured ) > $qty_sold ) ) ) {
+				$orders_by_id = array();
+				$o_skip       = 0;
+				$o_page_num   = 0;
+				do {
+					$order_params = array(
+						'count' => 100,
+						'skip'  => $o_skip,
+					);
+					if ( $from_ts > 0 ) {
+						$order_params['from'] = $from_ts;
+					}
+					$orders_res = cmp_razorpay_api_get( 'orders', $order_params );
+					if ( is_wp_error( $orders_res ) || empty( $orders_res['items'] ) || ! is_array( $orders_res['items'] ) ) {
+						break;
+					}
+					foreach ( $orders_res['items'] as $ord ) {
+						if ( is_array( $ord ) && ! empty( $ord['id'] ) ) {
+							$orders_by_id[ (string) $ord['id'] ] = $ord;
+						}
+					}
+					if ( count( $orders_res['items'] ) < 100 ) {
+						break;
+					}
+					$o_skip += count( $orders_res['items'] );
+					++$o_page_num;
+				} while ( $o_page_num < 5 );
+
+				if ( ! empty( $orders_by_id ) ) {
+					$still_unidentified = array();
+					foreach ( $unidentified_captured as $u_pay ) {
+						$ord_id = ! empty( $u_pay['order_id'] ) ? (string) $u_pay['order_id'] : '';
+						if ( '' === $ord_id || ! isset( $orders_by_id[ $ord_id ] ) ) {
+							$still_unidentified[] = $u_pay;
+							continue;
+						}
+						$ord         = $orders_by_id[ $ord_id ];
+						$order_notes = isset( $ord['notes'] ) && is_array( $ord['notes'] ) ? $ord['notes'] : array();
+						if ( ! empty( $ord['receipt'] ) ) {
+							$order_notes['order_receipt'] = sanitize_text_field( $ord['receipt'] );
+						}
+						$aug_pay          = $u_pay;
+						$raw_u_notes      = isset( $u_pay['notes'] ) && is_array( $u_pay['notes'] ) ? $u_pay['notes'] : array();
+						$aug_pay['notes'] = array_merge( $order_notes, $raw_u_notes );
+
+						$o_page_ref = '';
+						if ( ! empty( $aug_pay['notes']['payment_page_id'] ) ) {
+							$o_page_ref = sanitize_text_field( $aug_pay['notes']['payment_page_id'] );
+						} elseif ( ! empty( $aug_pay['notes']['page_id'] ) ) {
+							$o_page_ref = sanitize_text_field( $aug_pay['notes']['page_id'] );
+						}
+						if ( '' !== $o_page_ref && 0 !== strcasecmp( $o_page_ref, $clean_id ) ) {
+							continue;
+						}
+
+						$other_ord_match = false;
+						foreach ( $other_pages as $op ) {
+							if ( cmp_payment_strictly_belongs_to_other_page( $aug_pay, $op, $target_titles ) ) {
+								$other_ord_match = true;
+								break;
+							}
+						}
+						if ( $other_ord_match ) {
+							continue;
+						}
+
+						$explicit_ord_match = ( '' !== $o_page_ref && 0 === strcasecmp( $o_page_ref, $clean_id ) ) ||
+							cmp_payment_matches_reference_or_title( $aug_pay, $clean_id, $target_titles ) ||
+							( strlen( $page_slug ) >= 4 && cmp_payment_matches_reference_or_title( $aug_pay, $page_slug ) );
+
+						if ( $explicit_ord_match ) {
+							$verified_captured[] = $u_pay;
+						} else {
+							$still_unidentified[] = $u_pay;
+						}
+					}
+					$unidentified_captured = $still_unidentified;
+				}
+			}
+
 			if ( ! empty( $verified_captured ) ) {
 				$matched_captured = $verified_captured;
 				if ( ! $has_same_amount_other_pages && ! empty( $unidentified_captured ) && ( $qty_sold <= 0 || ( count( $verified_captured ) + count( $unidentified_captured ) ) <= $qty_sold ) ) {
@@ -14343,12 +14663,12 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			} elseif ( ! empty( $unidentified_captured ) ) {
 				$unidentified_count = count( $unidentified_captured );
-				if ( ( $qty_sold > 0 && $unidentified_count > $qty_sold ) || ( $has_same_amount_other_pages && ( $qty_sold <= 0 || $unidentified_count > $qty_sold ) ) ) {
+				if ( $qty_sold > 0 && $unidentified_count > $qty_sold ) {
 					$ambiguous_same_amount = true;
 					$matched_captured      = array();
 					$ambiguous_message     = sprintf(
 						/* translators: 1: Razorpay page sold count, 2: total unlabelled same-amount payments found, 3: Payment Page ID */
-						__( 'Stopped automatic API import to prevent mixing students from other same-fee batches: Razorpay reports %1$d registration(s) on Payment Page %3$s, but %2$d unlabelled same-amount payments exist across your Razorpay account. Export the Transactions CSV directly from this Payment Page in Razorpay and upload it in this batch ("Import Students (CSV / Excel)"), and share the Tagged Batch Link below for future payments.', 'class-manager-pro' ),
+						__( 'Stopped automatic API import to prevent mixing students from other same-fee batches: Razorpay reports %1$d registration(s) on Payment Page %3$s, but %2$d unlabelled same-amount payments exist across your Razorpay account. Export the Transactions CSV directly from this Payment Page in Razorpay and upload it in this batch ("Import CSV / Excel"), and share the Tagged Batch Payment URL below for future payments.', 'class-manager-pro' ),
 						$qty_sold,
 						$unidentified_count,
 						$clean_id
@@ -14623,12 +14943,13 @@ function cmp_log_razorpay_import( $payload ) {
 /**
  * Creates an import session for a Razorpay page.
  *
- * @param string $page_id Payment page reference.
- * @param int    $batch_id Batch ID.
- * @param string $page_name Optional page name.
+ * @param string     $page_id Payment page reference.
+ * @param int        $batch_id Batch ID.
+ * @param string     $page_name Optional page name.
+ * @param array|null $prefetched_metadata Optional already-fetched metadata to avoid duplicate API calls.
  * @return array|WP_Error
  */
-function cmp_prepare_razorpay_page_import_session( $page_id, $batch_id, $page_name = '' ) {
+function cmp_prepare_razorpay_page_import_session( $page_id, $batch_id, $page_name = '', $prefetched_metadata = null ) {
 	$page_id = sanitize_text_field( $page_id );
 	$batch   = cmp_get_batch( absint( $batch_id ) );
 
@@ -14636,7 +14957,7 @@ function cmp_prepare_razorpay_page_import_session( $page_id, $batch_id, $page_na
 		return new WP_Error( 'cmp_import_page_invalid', __( 'Please choose a valid Razorpay page and batch.', 'class-manager-pro' ) );
 	}
 
-	$metadata = cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name );
+	$metadata = is_array( $prefetched_metadata ) ? $prefetched_metadata : cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name );
 
 	if ( is_wp_error( $metadata ) ) {
 		return $metadata;
@@ -16051,11 +16372,18 @@ function cmp_import_razorpay_page_to_batch( $page_id, $batch_id ) {
 
 	$batch = cmp_get_batch( (int) $batch->id );
 
+	if ( ! empty( $metadata['ambiguous_same_amount'] ) ) {
+		$ambiguous_msg = ! empty( $metadata['ambiguous_message'] )
+			? (string) $metadata['ambiguous_message']
+			: __( 'Multiple same-fee Razorpay Payment Pages were found without page identifiers in Razorpay API. Please export the CSV for this Payment Page from Razorpay and upload it inside this batch.', 'class-manager-pro' );
+		return new WP_Error( 'cmp_import_page_ambiguous', $ambiguous_msg );
+	}
+
 	if ( empty( $metadata['payment_ids'] ) ) {
 		return new WP_Error( 'cmp_import_page_empty', __( 'No captured payments were found for this Razorpay Payment Link/Page.', 'class-manager-pro' ) );
 	}
 
-	$session = cmp_prepare_razorpay_page_import_session( $page_id, (int) $batch->id, $page_name );
+	$session = cmp_prepare_razorpay_page_import_session( $page_id, (int) $batch->id, $page_name, $metadata );
 
 	if ( is_wp_error( $session ) ) {
 		return $session;

@@ -232,28 +232,20 @@ function cmp_render_batch_import_tools( $batch, $return_page = 'cmp-batches', $r
 			</div>
 			<p class="cmp-muted" id="cmp-batch-import-feedback-<?php echo esc_attr( (int) $batch->id ); ?>"><?php esc_html_e( 'Click "Import Students from Razorpay" to directly sync payments for this batch without leaving this page.', 'class-manager-pro' ); ?></p>
 			<?php
-			$norm_ref     = function_exists( 'cmp_normalize_razorpay_page_reference' ) ? cmp_normalize_razorpay_page_reference( $batch->razorpay_page_id ) : array();
-			$clean_pl_id  = ! empty( $norm_ref['payment_page_id'] ) ? (string) $norm_ref['payment_page_id'] : '';
-			$raw_link     = ! empty( $batch->razorpay_link ) ? trim( (string) $batch->razorpay_link ) : '';
-			$base_rzp_url = '';
-			if ( 0 === strpos( $raw_link, 'http' ) ) {
-				$base_rzp_url = $raw_link;
-			} elseif ( '' !== $clean_pl_id ) {
-				$base_rzp_url = 'https://pages.razorpay.com/' . rawurlencode( $clean_pl_id ) . '/view';
-			}
+			$rzp_url_info   = function_exists( 'cmp_build_batch_razorpay_payment_url' ) ? cmp_build_batch_razorpay_payment_url( $batch ) : array();
+			$tagged_rzp_url = ! empty( $rzp_url_info['tagged_url'] ) ? (string) $rzp_url_info['tagged_url'] : '';
+			$resolved_slug  = ! empty( $rzp_url_info['slug'] ) ? (string) $rzp_url_info['slug'] : '';
 			?>
 			<div class="cmp-callout cmp-callout-info" style="margin-top:12px;">
 				<p><strong><?php esc_html_e( 'Exact Per-Batch Razorpay Tracking System:', 'class-manager-pro' ); ?></strong></p>
-				<?php if ( '' !== $base_rzp_url ) : ?>
-					<?php
-					$tagged_params = array( 'batch_id' => (int) $batch->id );
-					if ( '' !== $clean_pl_id ) {
-						$tagged_params['payment_page_id'] = $clean_pl_id;
-					}
-					$tagged_rzp_url = add_query_arg( $tagged_params, $base_rzp_url );
-					?>
+				<?php if ( '' !== $tagged_rzp_url ) : ?>
 					<p style="margin:6px 0;">
-						<label for="cmp-tagged-rzp-url-<?php echo esc_attr( (int) $batch->id ); ?>"><strong><?php esc_html_e( 'Tagged Batch Payment URL:', 'class-manager-pro' ); ?></strong></label><br>
+						<label for="cmp-tagged-rzp-url-<?php echo esc_attr( (int) $batch->id ); ?>">
+							<strong><?php esc_html_e( 'Tagged Batch Payment URL:', 'class-manager-pro' ); ?></strong>
+							<?php if ( '' !== $resolved_slug ) : ?>
+								<span class="cmp-muted">(<?php echo esc_html( sprintf( __( 'Slug: %s', 'class-manager-pro' ), $resolved_slug ) ); ?>)</span>
+							<?php endif; ?>
+						</label><br>
 						<input id="cmp-tagged-rzp-url-<?php echo esc_attr( (int) $batch->id ); ?>" type="text" readonly class="large-text code" value="<?php echo esc_url( $tagged_rzp_url ); ?>" onclick="this.select();" style="max-width:100%;margin-top:4px;">
 					</p>
 				<?php endif; ?>

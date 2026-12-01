@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Class Manager Pro
  * Description: Advanced Class, Batch, Student and Payment Management System with Tutor LMS and Razorpay Integration
- * Version: 4.1.1
+ * Version: 4.1.2
  * Author: Swaraj Fugare
  * Author URI: https://portfolio.matoshreecollection.in
  * Text Domain: class-manager-pro
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CMP_VERSION', '4.1.1' );
+define( 'CMP_VERSION', '4.1.2' );
 define( 'CMP_PLUGIN_FILE', __FILE__ );
 define( 'CMP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CMP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -66,10 +66,25 @@ function cmp_deactivate_plugin() {
 }
 
 add_action( 'admin_menu', 'cmp_register_admin_menu' );
+add_action( 'admin_init', 'cmp_maybe_prevent_admin_cache' );
 add_action( 'admin_enqueue_scripts', 'cmp_enqueue_admin_assets' );
 add_action( 'rest_api_init', array( 'CMP_Razorpay_Webhook', 'register_routes' ) );
 add_action( 'plugins_loaded', 'cmp_maybe_upgrade' );
 add_action( 'template_redirect', 'cmp_maybe_render_public_batch_page' );
+
+/**
+ * Ensures Class Manager Pro admin screens are never served from page/proxy caches.
+ */
+function cmp_maybe_prevent_admin_cache() {
+	if ( ! is_admin() || wp_doing_ajax() || headers_sent() ) {
+		return;
+	}
+
+	$page = isset( $_GET['page'] ) ? sanitize_key( $_GET['page'] ) : '';
+	if ( 0 === strpos( $page, 'cmp-' ) ) {
+		nocache_headers();
+	}
+}
 
 /**
  * Registers wp-admin menu pages.

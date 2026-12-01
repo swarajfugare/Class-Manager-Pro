@@ -51,8 +51,11 @@ function cmp_render_dashboard_page() {
 	$today_admissions        = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE created_at >= %s", $today_start ) );
 	$today_revenue           = (float) $wpdb->get_var( $wpdb->prepare( "SELECT SUM(amount) FROM " . cmp_table( 'payments' ) . " WHERE is_deleted = 0 AND (payment_date >= %s OR created_at >= %s)", $today_start, $today_start ) );
 
-	// Auto-heal UTR notes: if student fees are fully cleared/paid, mark their UTR note as approved
-	$wpdb->query( "UPDATE " . cmp_table( 'students' ) . " SET notes = REPLACE(notes, '[TEMP_LINK_UTR:', '[APPROVED_UTR:') WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND total_fee <= paid_fee" );
+	// Auto-heal UTR notes at most once every 15 minutes instead of running a table-scan UPDATE on every dashboard load
+	if ( false === get_transient( 'cmp_utr_auto_heal_lock' ) ) {
+		set_transient( 'cmp_utr_auto_heal_lock', 1, 15 * MINUTE_IN_SECONDS );
+		$wpdb->query( "UPDATE " . cmp_table( 'students' ) . " SET notes = REPLACE(notes, '[TEMP_LINK_UTR:', '[APPROVED_UTR:') WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND total_fee <= paid_fee" );
+	}
 
 	// Count only active admissions awaiting payment verification where balance is actually pending
 	$pending_utr_count       = (int) $wpdb->get_var( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND notes NOT LIKE '%[APPROVED_UTR:%' AND total_fee > paid_fee AND batch_id > 0" );

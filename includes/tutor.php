@@ -50,15 +50,21 @@ function cmp_get_tutor_courses() {
  * @return string
  */
 function cmp_get_tutor_course_title( $course_id ) {
-	$course_id = absint( $course_id );
+	static $title_cache = array();
+	$course_id          = absint( $course_id );
 
 	if ( ! $course_id ) {
 		return __( 'Not linked', 'class-manager-pro' );
 	}
 
-	$title = get_the_title( $course_id );
+	if ( isset( $title_cache[ $course_id ] ) ) {
+		return $title_cache[ $course_id ];
+	}
 
-	return $title ? $title : __( 'Course not found', 'class-manager-pro' );
+	$title                       = get_the_title( $course_id );
+	$title_cache[ $course_id ]   = $title ? $title : __( 'Course not found', 'class-manager-pro' );
+
+	return $title_cache[ $course_id ];
 }
 
 /**
@@ -68,9 +74,20 @@ function cmp_get_tutor_course_title( $course_id ) {
  * @return string
  */
 function cmp_get_tutor_course_url( $course_id ) {
-	$course_id = absint( $course_id );
+	static $url_cache = array();
+	$course_id        = absint( $course_id );
 
-	return $course_id ? get_permalink( $course_id ) : '';
+	if ( ! $course_id ) {
+		return '';
+	}
+
+	if ( isset( $url_cache[ $course_id ] ) ) {
+		return $url_cache[ $course_id ];
+	}
+
+	$url_cache[ $course_id ] = get_permalink( $course_id );
+
+	return $url_cache[ $course_id ];
 }
 
 /**

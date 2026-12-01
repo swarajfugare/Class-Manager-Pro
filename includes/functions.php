@@ -1966,13 +1966,27 @@ function cmp_get_teacher_users( $include_user_id = 0 ) {
  * @return string
  */
 function cmp_get_teacher_label( $user_id ) {
-	$user = $user_id ? get_userdata( (int) $user_id ) : null;
+	static $label_cache = array();
+	$user_id            = absint( $user_id );
 
-	if ( ! $user ) {
+	if ( ! $user_id ) {
 		return __( 'Not assigned', 'class-manager-pro' );
 	}
 
-	return trim( $user->display_name . ( $user->user_email ? ' (' . $user->user_email . ')' : '' ) );
+	if ( isset( $label_cache[ $user_id ] ) ) {
+		return $label_cache[ $user_id ];
+	}
+
+	$user = get_userdata( $user_id );
+
+	if ( ! $user ) {
+		$label_cache[ $user_id ] = __( 'Not assigned', 'class-manager-pro' );
+		return $label_cache[ $user_id ];
+	}
+
+	$label_cache[ $user_id ] = trim( $user->display_name . ( $user->user_email ? ' (' . $user->user_email . ')' : '' ) );
+
+	return $label_cache[ $user_id ];
 }
 
 /**
@@ -3222,13 +3236,16 @@ function cmp_get_batch_overview_metrics() {
 function cmp_get_batches_with_metrics() {
 	global $wpdb;
 
-	// Repair any student records whose total_fee was artificially inflated beyond the batch fee
-	$wpdb->query(
-		'UPDATE ' . cmp_table( 'students' ) . ' s
-		INNER JOIN ' . cmp_table( 'batches' ) . ' b ON b.id = s.batch_id
-		SET s.total_fee = b.batch_fee
-		WHERE b.batch_fee > 0 AND s.total_fee > b.batch_fee AND s.paid_fee <= b.batch_fee'
-	);
+	// Run fee-cap repair at most once every 30 minutes instead of locking the students table on every page load
+	if ( false === get_transient( 'cmp_fee_repair_batches_lock' ) ) {
+		set_transient( 'cmp_fee_repair_batches_lock', 1, 30 * MINUTE_IN_SECONDS );
+		$wpdb->query(
+			'UPDATE ' . cmp_table( 'students' ) . ' s
+			INNER JOIN ' . cmp_table( 'batches' ) . ' b ON b.id = s.batch_id
+			SET s.total_fee = b.batch_fee
+			WHERE b.batch_fee > 0 AND s.total_fee > b.batch_fee AND s.paid_fee <= b.batch_fee'
+		);
+	}
 
 	return $wpdb->get_results(
 		'SELECT
@@ -3260,13 +3277,6 @@ function cmp_get_batches_with_metrics() {
 			GROUP BY batch_id
 		) st ON st.batch_id = b.id
 		LEFT JOIN (
-			SELECT ' . cmp_payment_batch_sql( 'p', 's' ) . ' AS batch_id, SUM(' . cmp_payment_reporting_amount_sql( 'p' ) . ') AS revenue
-			FROM ' . cmp_table( 'payments' ) . ' p
-			INNER JOIN ' . cmp_table( 'students' ) . ' s ON s.id = p.student_id
-			WHERE p.is_deleted = 0
-			GROUP BY batch_id
-		) pay ON pay.batch_id = b.id
-		LEFT JOIN (
 			SELECT batch_id,
 				SUM(amount) AS total_expense,
 				SUM(CASE WHEN category = \'teacher_payment\' THEN amount ELSE 0 END) AS teacher_payment,
@@ -3290,7 +3300,8 @@ function cmp_get_batch_metrics( $batch_id ) {
 	$batch_id = absint( $batch_id );
 	$batch    = cmp_get_batch( $batch_id );
 
-	if ( $batch ) {
+	if ( $batch && false === get_transient( 'cmp_fee_repair_batch_' . $batch_id ) ) {
+		set_transient( 'cmp_fee_repair_batch_' . $batch_id, 1, 30 * MINUTE_IN_SECONDS );
 		$batch_fee = cmp_get_batch_effective_fee( $batch );
 		if ( $batch_fee > 0 ) {
 			// Auto-repair any student whose total_fee was inflated beyond the batch fee
@@ -3307,24 +3318,33 @@ function cmp_get_batch_metrics( $batch_id ) {
 			);
 		}
 	}
-	$fees     = $wpdb->get_row(
+
+	$stats = $wpdb->get_row(
 		$wpdb->prepare(
-			'SELECT COALESCE(SUM(total_fee), 0) AS total_fee, COALESCE(SUM(paid_fee), 0) AS paid_fee
+			'SELECT
+				COUNT(*) AS student_count,
+				COALESCE(SUM(total_fee), 0) AS total_fee,
+				COALESCE(SUM(paid_fee), 0) AS paid_fee,
+				COALESCE(SUM(GREATEST(total_fee - paid_fee, 0)), 0) AS pending_fee
 			FROM ' . cmp_table( 'students' ) . '
 			WHERE batch_id = %d',
 			$batch_id
 		)
 	);
-	$revenue  = ( $fees ? (float) $fees->paid_fee : 0.0 ) + ( $batch ? (float) $batch->manual_income : 0.0 );
-	$expenses = cmp_get_batch_expense_totals( $batch_id );
+	$total_fee     = $stats ? (float) $stats->total_fee : 0.0;
+	$paid_fee      = $stats ? (float) $stats->paid_fee : 0.0;
+	$pending_fee   = $stats ? (float) $stats->pending_fee : 0.0;
+	$student_count = $stats ? (int) $stats->student_count : 0;
+	$revenue       = $paid_fee + ( $batch ? (float) $batch->manual_income : 0.0 );
+	$expenses      = cmp_get_batch_expense_totals( $batch_id );
 
 	return array(
-		'student_count'          => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . cmp_table( 'students' ) . ' WHERE batch_id = %d', $batch_id ) ),
+		'student_count'          => $student_count,
 		'revenue'                => $revenue,
-		'pending_fee'            => (float) $wpdb->get_var( $wpdb->prepare( 'SELECT COALESCE(SUM(GREATEST(total_fee - paid_fee, 0)), 0) FROM ' . cmp_table( 'students' ) . ' WHERE batch_id = %d', $batch_id ) ),
-		'total_fee'              => $fees ? (float) $fees->total_fee : 0,
-		'paid_fee'               => $fees ? (float) $fees->paid_fee : 0,
-		'completion_percentage'  => $fees && (float) $fees->total_fee > 0 ? round( ( (float) $fees->paid_fee / (float) $fees->total_fee ) * 100, 2 ) : 0,
+		'pending_fee'            => $pending_fee,
+		'total_fee'              => $total_fee,
+		'paid_fee'               => $paid_fee,
+		'completion_percentage'  => $total_fee > 0 ? round( ( $paid_fee / $total_fee ) * 100, 2 ) : 0,
 		'expense'                => (float) $expenses['total_expense'],
 		'teacher_pay'            => (float) $expenses['teacher_payment'],
 		'ads_spend'              => (float) $expenses['ads_spend'],
@@ -5034,6 +5054,11 @@ function cmp_process_batch_registration( $batch, $data, $options = array() ) {
 	if ( $existing && ! empty( $existing->name ) && '' !== $name && ! cmp_is_same_person_name( $existing->name, $name ) ) {
 		// Distinct person using the same contact details (e.g. relatives/friends):
 		// Do NOT merge or combine names! Create a distinct individual student record for each student.
+		$existing = null;
+	}
+
+	// Never steal/overwrite an already-enrolled student from a different active batch when registering into a new batch.
+	if ( $existing && (int) $existing->batch_id > 0 && (int) $existing->batch_id !== (int) $batch->id ) {
 		$existing = null;
 	}
 
@@ -8114,16 +8139,22 @@ function cmp_get_dashboard_snapshot( $range = 'month' ) {
  * @return array
  */
 function cmp_get_student_overview_metrics() {
-	delete_transient( 'cmp_student_overview_metrics' );
+	$cached = get_transient( 'cmp_student_overview_metrics' );
+	if ( false !== $cached && is_array( $cached ) ) {
+		return $cached;
+	}
 
 	global $wpdb;
 
-	// Repair unassigned student total_fee so unassigned rows never show false pending balance
-	$wpdb->query(
-		'UPDATE ' . cmp_table( 'students' ) . '
-		SET total_fee = paid_fee
-		WHERE (batch_id = 0 OR batch_id IS NULL) AND total_fee > paid_fee'
-	);
+	// Repair unassigned student total_fee at most once every 30 minutes instead of locking the students table on every read
+	if ( false === get_transient( 'cmp_fee_repair_unassigned_lock' ) ) {
+		set_transient( 'cmp_fee_repair_unassigned_lock', 1, 30 * MINUTE_IN_SECONDS );
+		$wpdb->query(
+			'UPDATE ' . cmp_table( 'students' ) . '
+			SET total_fee = paid_fee
+			WHERE (batch_id = 0 OR batch_id IS NULL) AND total_fee > paid_fee'
+		);
+	}
 
 	$row = $wpdb->get_row(
 		'SELECT 
@@ -9010,19 +9041,13 @@ function cmp_render_student_rows( $students_or_filters = array() ) {
 		$payment_status = cmp_get_student_payment_status( $student );
 		$batch_label    = cmp_get_student_batch_label( $student );
 		$view_url       = cmp_admin_url( 'cmp-students', array( 'action' => 'view', 'id' => (int) $student->id ) );
-		$whatsapp_url   = cmp_get_whatsapp_reminder_url( $student );
 		$delete_url     = wp_nonce_url(
 			admin_url( 'admin-post.php?action=cmp_delete_student&id=' . (int) $student->id ),
 			'cmp_delete_student_' . (int) $student->id
 		);
 
 		$first_letter = strtoupper( mb_substr( trim( $student->name ), 0, 1 ) );
-		$avatar_url   = '';
-		if ( ! empty( $student->user_id ) ) {
-			$avatar_url = get_avatar_url( (int) $student->user_id, array( 'size' => 64, 'default' => '404' ) );
-		} elseif ( ! empty( $student->email ) ) {
-			$avatar_url = get_avatar_url( $student->email, array( 'size' => 64, 'default' => '404' ) );
-		}
+		$avatar_url   = ! empty( $student->user_id ) ? get_avatar_url( (int) $student->user_id, array( 'size' => 64, 'default' => '404' ) ) : '';
 
 		$batch_count = isset( $phone_counts[ $student->phone ] ) ? (int) $phone_counts[ $student->phone ]['count'] : 1;
 		$city_label  = ! empty( $student->city_normalized ) ? $student->city_normalized : ( ! empty( $student->city_original ) ? $student->city_original : '' );
@@ -13072,7 +13097,11 @@ function cmp_clean_and_realign_batch_payments( $batch_id, $valid_payment_ids = a
 
 	// Fetch other batches to locate rightful owners if foreign payments exist
 	$all_batches = $wpdb->get_results(
-		'SELECT id, class_id, batch_name, razorpay_page_id, razorpay_link FROM ' . cmp_table( 'batches' )
+		'SELECT b.id, b.class_id, b.batch_name, b.razorpay_page_id, b.razorpay_link,
+		        c.name AS class_name,
+		        COALESCE(NULLIF(b.batch_fee, 0), c.total_fee, 0) AS effective_fee
+		FROM ' . cmp_table( 'batches' ) . ' b
+		LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id'
 	);
 
 	$realigned_count = 0;
@@ -13090,16 +13119,40 @@ function cmp_clean_and_realign_batch_payments( $batch_id, $valid_payment_ids = a
 			continue;
 		}
 
-		// Misplaced payment! Find its rightful batch
+		// Misplaced payment! Find its rightful batch using strict fee + explicit page ID / page title validation
 		$target_batch = null;
 		$rzp_pmt      = cmp_razorpay_api_get( 'payments/' . rawurlencode( $tx_id ) );
 
 		if ( ! is_wp_error( $rzp_pmt ) && is_array( $rzp_pmt ) ) {
+			$pmt_amount = cmp_razorpay_minor_to_major( isset( $rzp_pmt['amount'] ) ? $rzp_pmt['amount'] : 0 );
+			$pmt_ts     = isset( $rzp_pmt['created_at'] ) && is_numeric( $rzp_pmt['created_at'] ) ? (int) $rzp_pmt['created_at'] : 0;
+
 			foreach ( $all_batches as $candidate_batch ) {
-				if ( (int) $candidate_batch->id === $batch_id ) {
+				if ( (int) $candidate_batch->id === $batch_id || empty( $candidate_batch->razorpay_page_id ) ) {
 					continue;
 				}
-				if ( ! empty( $candidate_batch->razorpay_page_id ) && cmp_payment_matches_reference_or_title( $rzp_pmt, $candidate_batch->razorpay_page_id, array( $candidate_batch->batch_name, $candidate_batch->class_name ) ) ) {
+				$cand_fee = (float) $candidate_batch->effective_fee;
+				if ( $cand_fee > 0 && $pmt_amount > 0 && abs( $cand_fee - $pmt_amount ) >= 0.01 ) {
+					continue;
+				}
+
+				$cand_page_details = function_exists( 'cmp_get_cached_razorpay_page_details' )
+					? cmp_get_cached_razorpay_page_details( $candidate_batch->razorpay_page_id )
+					: array();
+				if ( ! empty( $cand_page_details['created_at'] ) && $pmt_ts > 0 && $pmt_ts < ( (int) $cand_page_details['created_at'] - 120 ) ) {
+					continue;
+				}
+
+				$strict_titles = array_values(
+					array_filter(
+						array(
+							! empty( $cand_page_details['title'] ) ? $cand_page_details['title'] : '',
+							! empty( $cand_page_details['slug'] ) ? $cand_page_details['slug'] : '',
+						)
+					)
+				);
+
+				if ( cmp_payment_matches_reference_or_title( $rzp_pmt, $candidate_batch->razorpay_page_id, $strict_titles ) ) {
 					$target_batch = $candidate_batch;
 					break;
 				}
@@ -13174,9 +13227,40 @@ function cmp_import_razorpay_payment_into_batch( $payment, $batch ) {
 		$existing_payment = cmp_get_payment_by_transaction_id( $transaction_id );
 
 		if ( $existing_payment ) {
+			if ( ! empty( $existing_payment->is_deleted ) ) {
+				return array( 'status' => 'duplicate' );
+			}
+
 			// If already in this batch, it is a duplicate
 			if ( (int) $existing_payment->batch_id === (int) $batch->id ) {
 				return array( 'status' => 'duplicate' );
+			}
+
+			// Protect existing valid batch ownership: never steal payments from another batch unless orphaned or unambiguously mismatched
+			$existing_batch = (int) $existing_payment->batch_id > 0 ? cmp_get_batch( (int) $existing_payment->batch_id ) : null;
+			if ( $existing_batch ) {
+				$allow_realign       = false;
+				$target_ref          = ! empty( $batch->razorpay_page_id ) ? trim( (string) $batch->razorpay_page_id ) : trim( (string) $batch->razorpay_link );
+				$existing_ref        = ! empty( $existing_batch->razorpay_page_id ) ? trim( (string) $existing_batch->razorpay_page_id ) : trim( (string) $existing_batch->razorpay_link );
+				$matches_existing_id = '' !== $existing_ref && cmp_payment_matches_reference_or_title( $payment, $existing_ref );
+
+				if ( ! $matches_existing_id ) {
+					if ( '' !== $target_ref && cmp_payment_matches_reference_or_title( $payment, $target_ref ) ) {
+						$allow_realign = true;
+					} elseif ( '' !== $existing_ref && function_exists( 'cmp_get_cached_razorpay_page_details' ) ) {
+						$pmt_ts          = isset( $payment['created_at'] ) && is_numeric( $payment['created_at'] ) ? (int) $payment['created_at'] : 0;
+						$existing_pg     = cmp_get_cached_razorpay_page_details( $existing_ref );
+						$existing_pg_ts  = ! empty( $existing_pg['created_at'] ) ? (int) $existing_pg['created_at'] : 0;
+						if ( $pmt_ts > 0 && $existing_pg_ts > 0 && $pmt_ts < ( $existing_pg_ts - 120 ) ) {
+							// Payment occurred before the other batch's page even existed; restore to rightful batch
+							$allow_realign = true;
+						}
+					}
+				}
+
+				if ( ! $allow_realign ) {
+					return array( 'status' => 'duplicate' );
+				}
 			}
 
 			// Misplaced in another batch or unassigned: reassign to this rightful batch!

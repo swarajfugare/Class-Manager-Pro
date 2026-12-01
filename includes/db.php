@@ -388,21 +388,8 @@ function cmp_maybe_upgrade() {
 		return;
 	}
 
-	// Never run deep schema inspection queries on public frontend requests, REST webhooks, or AJAX calls.
-	if ( ! is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! current_user_can( 'manage_options' ) ) {
-		return;
-	}
-
-	// In admin, cache the schema verification for 12 hours to avoid running 45+ SHOW COLUMNS queries on every admin page load.
-	$cache_key       = 'cmp_schema_verified_' . CMP_VERSION;
-	$schema_verified = get_transient( $cache_key );
-
-	if ( false === $schema_verified ) {
-		if ( cmp_payment_context_schema_needs_upgrade() ) {
-			cmp_install();
-		}
-		set_transient( $cache_key, 1, 12 * HOUR_IN_SECONDS );
-	}
+	// Schema for this exact CMP_VERSION has already been verified and installed.
+	return;
 }
 
 /**

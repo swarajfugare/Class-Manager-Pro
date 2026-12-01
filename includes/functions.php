@@ -48,10 +48,7 @@ add_action( 'admin_post_cmp_quick_student_update_notes', 'cmp_handle_quick_stude
 add_action( 'admin_init', 'cmp_handle_csv_export' );
 add_action( 'init', 'cmp_schedule_daily_fee_reminders' );
 add_action( 'init', 'cmp_disable_razorpay_payment_sync_automation' );
-add_filter( 'cron_schedules', 'cmp_register_custom_cron_schedules' );
-add_action( 'init', 'cmp_schedule_auto_payment_pages_sync' );
-add_action( 'cmp_auto_sync_payment_pages_cron', 'cmp_run_auto_sync_payment_pages_cron' );
-add_action( 'admin_init', 'cmp_maybe_auto_sync_razorpay_on_admin_load' );
+add_action( 'init', 'cmp_disable_auto_payment_pages_sync' );
 add_action( 'init', 'cmp_schedule_daily_institute_digest' );
 add_action( 'cmp_daily_fee_reminders', 'cmp_run_scheduled_fee_reminders' );
 add_action( 'cmp_daily_institute_digest_cron', 'cmp_run_scheduled_daily_digest' );
@@ -2868,6 +2865,8 @@ function cmp_delete_student_records( $student_id ) {
 		return new WP_Error( 'cmp_db_error', __( 'Could not delete student.', 'class-manager-pro' ) );
 	}
 
+	cmp_flush_dashboard_cache();
+
 	return true;
 }
 
@@ -3199,18 +3198,13 @@ function cmp_get_batch_by_razorpay_reference( $references ) {
  * @return array
  */
 function cmp_get_batch_overview_metrics() {
-	$cached = get_transient( 'cmp_batch_overview_metrics' );
-	if ( false !== $cached && is_array( $cached ) ) {
-		return $cached;
-	}
-
 	global $wpdb;
 
 	$payment_revenue = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(' . cmp_payment_reporting_amount_sql( 'payments' ) . '), 0) FROM ' . cmp_table( 'payments' ) . ' payments WHERE is_deleted = 0' );
 	$manual_income   = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(manual_income), 0) FROM ' . cmp_table( 'batches' ) );
 	$total_expense   = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(amount), 0) FROM ' . cmp_table( 'expenses' ) );
 
-	$metrics = array(
+	return array(
 		'total_batches'  => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . cmp_table( 'batches' ) ),
 		'active_batches' => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . cmp_table( 'batches' ) . ' WHERE status = %s', 'active' ) ),
 		'total_students' => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . cmp_table( 'students' ) ),
@@ -3218,10 +3212,6 @@ function cmp_get_batch_overview_metrics() {
 		'total_expense'  => $total_expense,
 		'net_income'     => $payment_revenue + $manual_income - $total_expense,
 	);
-
-	set_transient( 'cmp_batch_overview_metrics', $metrics, 3 * MINUTE_IN_SECONDS );
-
-	return $metrics;
 }
 
 /**
@@ -3230,11 +3220,6 @@ function cmp_get_batch_overview_metrics() {
  * @return array
  */
 function cmp_get_batches_with_metrics() {
-	$cached = get_transient( 'cmp_batches_with_metrics' );
-	if ( false !== $cached && is_array( $cached ) ) {
-		return $cached;
-	}
-
 	global $wpdb;
 
 	// Repair any student records whose total_fee was artificially inflated beyond the batch fee
@@ -3245,7 +3230,7 @@ function cmp_get_batches_with_metrics() {
 		WHERE b.batch_fee > 0 AND s.total_fee > b.batch_fee AND s.paid_fee <= b.batch_fee'
 	);
 
-	$results = $wpdb->get_results(
+	return $wpdb->get_results(
 		'SELECT
 			b.*,
 			c.name AS class_name,
@@ -3291,10 +3276,6 @@ function cmp_get_batches_with_metrics() {
 		) exp ON exp.batch_id = b.id
 		ORDER BY b.created_at DESC, b.id DESC'
 	);
-
-	set_transient( 'cmp_batches_with_metrics', $results, 3 * MINUTE_IN_SECONDS );
-
-	return $results;
 }
 
 /**
@@ -5515,6 +5496,7 @@ function cmp_handle_approve_temp_admission_utr() {
 	// Sync LMS and paid_fee
 	cmp_recalculate_student_paid_fee( $student_id );
 	cmp_sync_student_tutor_enrollment( $student_id );
+	cmp_flush_dashboard_cache();
 
 	$success_msg = sprintf(
 		/* translators: 1: amount 2: UTR */
@@ -5718,6 +5700,7 @@ function cmp_handle_remove_student_from_batch() {
 	// Remove student record and linked attendance for this batch
 	$wpdb->delete( cmp_table( 'attendance' ), array( 'student_id' => $student_id, 'batch_id' => $batch_id ), array( '%d', '%d' ) );
 	$wpdb->delete( cmp_table( 'students' ), array( 'id' => $student_id ), array( '%d' ) );
+	cmp_flush_dashboard_cache();
 
 	cmp_log_admin_action(
 		'remove_student_from_batch',
@@ -6688,6 +6671,8 @@ function cmp_recalculate_student_paid_fee( $student_id ) {
 	if ( false === $updated ) {
 		return new WP_Error( 'cmp_student_paid_fee_sync_failed', __( 'Could not refresh student payment totals.', 'class-manager-pro' ) );
 	}
+
+	cmp_flush_dashboard_cache();
 
 	return true;
 }
@@ -11322,104 +11307,43 @@ function cmp_disable_razorpay_payment_sync_automation() {
 }
 
 /**
- * Registers custom WordPress cron intervals used by Class Manager Pro.
+ * Clears scheduled background Razorpay polling so updates happen only via real-time webhook or explicit manual import.
  *
- * @param array $schedules Existing schedules.
- * @return array
+ * @return void
  */
-function cmp_register_custom_cron_schedules( $schedules ) {
-	if ( ! isset( $schedules['cmp_every_10_min'] ) ) {
-		$schedules['cmp_every_10_min'] = array(
-			'interval' => 600,
-			'display'  => __( 'Every 10 Minutes (Class Manager Pro)', 'class-manager-pro' ),
-		);
-	}
+function cmp_disable_auto_payment_pages_sync() {
+	static $cleared = false;
 
-	return $schedules;
-}
-
-/**
- * Schedules the automatic Razorpay payment pages synchronization across configured active batches.
- */
-function cmp_schedule_auto_payment_pages_sync() {
-	$credentials = cmp_get_razorpay_credentials();
-	if ( empty( $credentials['key_id'] ) || empty( $credentials['secret'] ) ) {
+	if ( $cleared ) {
 		return;
 	}
 
-	$current = wp_get_schedule( 'cmp_auto_sync_payment_pages_cron' );
-	if ( $current && 'cmp_every_10_min' !== $current ) {
+	$cleared = true;
+
+	if ( wp_next_scheduled( 'cmp_auto_sync_payment_pages_cron' ) ) {
 		cmp_clear_scheduled_hook( 'cmp_auto_sync_payment_pages_cron' );
 	}
-
-	if ( ! wp_next_scheduled( 'cmp_auto_sync_payment_pages_cron' ) ) {
-		wp_schedule_event( time() + 120, 'cmp_every_10_min', 'cmp_auto_sync_payment_pages_cron' );
-	}
 }
 
 /**
- * Cron runner for automatic Razorpay payment pages synchronization.
+ * Clears any scheduled automatic payment page sync (webhook-only mode).
+ */
+function cmp_schedule_auto_payment_pages_sync() {
+	cmp_disable_auto_payment_pages_sync();
+}
+
+/**
+ * Kept for backwards compatibility if referenced directly; no automatic background polling is performed.
  */
 function cmp_run_auto_sync_payment_pages_cron() {
-	cmp_sync_all_razorpay_payment_pages( array( 'auto' => true ) );
+	return;
 }
 
 /**
- * Automatically triggers background sync on admin visits when unlocked.
+ * Kept for backwards compatibility; no automatic polling occurs on admin page load.
  */
 function cmp_maybe_auto_sync_razorpay_on_admin_load() {
-	if ( ! is_admin() || wp_doing_ajax() || ( defined( 'DOING_CRON' ) && DOING_CRON ) ) {
-		return;
-	}
-
-	$page = isset( $_GET['page'] ) ? sanitize_key( $_GET['page'] ) : '';
-	if ( ! in_array( $page, array( 'cmp-dashboard', 'cmp-batches', 'cmp-payments', 'cmp-students' ), true ) ) {
-		return;
-	}
-
-	$credentials = cmp_get_razorpay_credentials();
-	if ( empty( $credentials['key_id'] ) || empty( $credentials['secret'] ) ) {
-		return;
-	}
-
-	// Fast targeted sync when viewing a specific batch with a Razorpay Page/Link configured
-	if ( 'cmp-batches' === $page && isset( $_GET['action'] ) && 'view' === sanitize_key( $_GET['action'] ) && ! empty( $_GET['id'] ) ) {
-		$view_batch_id = absint( $_GET['id'] );
-		if ( $view_batch_id > 0 ) {
-			$view_batch = cmp_get_batch( $view_batch_id );
-			$batch_ref  = $view_batch && ! empty( $view_batch->razorpay_page_id )
-				? trim( (string) $view_batch->razorpay_page_id )
-				: ( $view_batch && ! empty( $view_batch->razorpay_link ) ? trim( (string) $view_batch->razorpay_link ) : '' );
-
-			if ( $view_batch && '' !== $batch_ref ) {
-				$batch_lock_key = 'cmp_batch_auto_sync_lock_' . $view_batch_id;
-				if ( false === get_transient( $batch_lock_key ) ) {
-					set_transient( $batch_lock_key, 1, 60 );
-					cmp_sync_all_razorpay_payment_pages(
-						array(
-							'batch_id'       => $view_batch_id,
-							'target_page_id' => $batch_ref,
-							'auto'           => true,
-						)
-					);
-				}
-				return;
-			}
-		}
-	}
-
-	// Non-blocking debounce: run active-batch sync at most once every 5 minutes on admin visits
-	$lock = get_transient( 'cmp_auto_sync_debounce_lock' );
-	if ( false !== $lock ) {
-		return;
-	}
-
-	set_transient( 'cmp_auto_sync_debounce_lock', 1, 300 );
-
-	$last_sync = get_option( 'cmp_last_razorpay_sync_at', '' );
-	if ( empty( $last_sync ) || ( current_time( 'timestamp' ) - strtotime( $last_sync ) ) > 300 ) {
-		cmp_sync_all_razorpay_payment_pages( array( 'auto' => true ) );
-	}
+	return;
 }
 
 /**
@@ -13211,6 +13135,10 @@ function cmp_clean_and_realign_batch_payments( $batch_id, $valid_payment_ids = a
 		}
 	}
 
+	if ( $realigned_count > 0 ) {
+		cmp_flush_dashboard_cache();
+	}
+
 	return $realigned_count;
 }
 
@@ -13279,6 +13207,8 @@ function cmp_import_razorpay_payment_into_batch( $payment, $batch ) {
 				);
 				cmp_sync_student_tutor_enrollment( $student_id );
 			}
+
+			cmp_flush_dashboard_cache();
 
 			return array(
 				'status'     => 'imported',

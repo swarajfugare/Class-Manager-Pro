@@ -12772,19 +12772,13 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 		return false;
 	}
 
-	// Extract clean page ID from target reference if it's a URL or contains prefixes
-	$clean_target_id = $target_reference;
-
-	if ( preg_match( '/\b((?:pl|plink|ppage|page)_[A-Za-z0-9_]+)\b/i', $target_reference, $matches ) ) {
-		$clean_target_id = $matches[1];
-	} elseif ( false !== strpos( $target_reference, 'pages.razorpay.com/' ) || false !== strpos( $target_reference, 'rzp.io/' ) ) {
-		$parts = wp_parse_url( $target_reference );
-		$path  = isset( $parts['path'] ) ? trim( $parts['path'], '/' ) : '';
-		$segs  = array_values( array_filter( explode( '/', $path ) ) );
-		if ( ! empty( $segs ) ) {
-			$clean_target_id = end( $segs );
-		}
-	}
+	// Extract clean page ID or slug properly via normalized parser (avoids "/view" token).
+	$norm_target     = cmp_normalize_razorpay_page_reference( $target_reference );
+	$clean_target_id = ! empty( $norm_target['payment_page_id'] )
+		? $norm_target['payment_page_id']
+		: ( ! empty( $norm_target['payment_link_id'] )
+			? $norm_target['payment_link_id']
+			: ( ! empty( $norm_target['page_slug'] ) ? $norm_target['page_slug'] : $target_reference ) );
 
 	// Build target tokens
 	$tokens = array();
@@ -12795,15 +12789,50 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 
 	if ( '' !== $clean_target_id ) {
 		$tokens[] = strtolower( $clean_target_id );
-		if ( 0 === stripos( $clean_target_id, 'pl_' ) ) {
-			$tokens[] = strtolower( substr( $clean_target_id, 3 ) );
+		if ( 0 === stripos( $clean_target_id, 'pl_' ) || 0 === stripos( $clean_target_id, 'plink_' ) ) {
+			$prefix_len = 0 === stripos( $clean_target_id, 'plink_' ) ? 6 : 3;
+			$tokens[]   = strtolower( substr( $clean_target_id, $prefix_len ) );
 		}
+	}
+
+	if ( ! empty( $norm_target['page_slug'] ) && strlen( $norm_target['page_slug'] ) >= 4 ) {
+		$tokens[] = strtolower( $norm_target['page_slug'] );
 	}
 
 	$tokens = array_values( array_unique( array_filter( $tokens ) ) );
 
-	// 1. Check notes object directly (both keys and values)
+	// Filter out short/numeric/schema words from title matching to prevent false-positive JSON matches
+	$generic_skip  = array( 'fee', 'fees', 'tax', 'pay', 'paid', 'card', 'upi', 'bank', 'order', 'payment', 'captured', 'status', 'email', 'phone', 'name', 'city', 'class', 'batch', 'course', 'online', 'view', 'inr' );
+	$clean_titles  = array();
+	foreach ( $target_titles as $tt ) {
+		$tt = trim( (string) $tt );
+		if ( strlen( $tt ) < 4 || is_numeric( $tt ) || in_array( strtolower( $tt ), $generic_skip, true ) ) {
+			continue;
+		}
+		$clean_titles[] = $tt;
+	}
+
+	// Strict guard: if payment carries an explicit page/link ID that conflicts with target, reject immediately
 	$notes = isset( $payment['notes'] ) && is_array( $payment['notes'] ) ? $payment['notes'] : array();
+	if ( '' !== $clean_target_id ) {
+		foreach ( array( 'payment_page_id', 'page_id', 'razorpay_page_id', 'payment_link_id' ) as $strict_key ) {
+			if ( ! empty( $notes[ $strict_key ] ) && is_scalar( $notes[ $strict_key ] ) ) {
+				$explicit_val = strtolower( trim( (string) $notes[ $strict_key ] ) );
+				if ( '' !== $explicit_val && ! in_array( $explicit_val, $tokens, true ) ) {
+					return false;
+				}
+			}
+		}
+		if ( ! empty( $payment['payment_link_id'] ) && is_scalar( $payment['payment_link_id'] ) ) {
+			$plink_val = strtolower( trim( (string) $payment['payment_link_id'] ) );
+			if ( '' !== $plink_val && ! in_array( $plink_val, $tokens, true ) ) {
+				return false;
+			}
+		}
+	}
+
+	// 1. Check notes object directly
+	$title_note_keys = array( 'form_name', 'page_name', 'payment_page_name', 'page_title', 'class_name', 'batch_name', 'title', 'course', 'order_receipt', 'payment_page_url', 'page_slug', 'short_url' );
 
 	foreach ( $notes as $note_key => $note_val ) {
 		if ( is_scalar( $note_val ) ) {
@@ -12811,15 +12840,15 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 			$val_lower = strtolower( $val_str );
 
 			foreach ( $tokens as $token ) {
-				if ( '' !== $token && ( $val_lower === $token || false !== strpos( $val_lower, $token ) ) ) {
+				if ( '' !== $token && ( $val_lower === $token || ( strlen( $token ) >= 6 && false !== strpos( $val_lower, $token ) ) ) ) {
 					return true;
 				}
 			}
 
-			foreach ( $target_titles as $tt ) {
-				if ( strlen( $tt ) >= 3 ) {
-					$is_title_key = in_array( strtolower( (string) $note_key ), array( 'form_name', 'page_name', 'payment_page_name', 'class_name', 'batch_name', 'title', 'course' ), true );
-					if ( ( $is_title_key || strlen( $val_str ) >= 6 ) && ( false !== stripos( $val_str, $tt ) || false !== stripos( $tt, $val_str ) ) ) {
+			$is_title_key = in_array( strtolower( (string) $note_key ), $title_note_keys, true );
+			if ( $is_title_key && '' !== $val_str ) {
+				foreach ( $clean_titles as $tt ) {
+					if ( 0 === strcasecmp( $val_str, $tt ) || ( strlen( $tt ) >= 6 && ( false !== stripos( $val_str, $tt ) || ( strlen( $val_str ) >= 6 && false !== stripos( $tt, $val_str ) ) ) ) ) {
 						return true;
 					}
 				}
@@ -12829,7 +12858,7 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 		if ( is_scalar( $note_key ) ) {
 			$key_lower = strtolower( trim( (string) $note_key ) );
 			foreach ( $tokens as $token ) {
-				if ( '' !== $token && false !== strpos( $key_lower, $token ) ) {
+				if ( strlen( $token ) >= 6 && false !== strpos( $key_lower, $token ) ) {
 					return true;
 				}
 			}
@@ -12842,13 +12871,13 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 		$desc_lower = strtolower( $desc );
 
 		foreach ( $tokens as $token ) {
-			if ( '' !== $token && false !== strpos( $desc_lower, $token ) ) {
+			if ( strlen( $token ) >= 5 && false !== strpos( $desc_lower, $token ) ) {
 				return true;
 			}
 		}
 
-		foreach ( $target_titles as $tt ) {
-			if ( strlen( $tt ) >= 3 && ( false !== stripos( $desc, $tt ) || ( strlen( $desc ) >= 5 && false !== stripos( $tt, $desc ) ) ) ) {
+		foreach ( $clean_titles as $tt ) {
+			if ( 0 === strcasecmp( $desc, $tt ) || ( strlen( $tt ) >= 6 && ( false !== stripos( $desc, $tt ) || ( strlen( $desc ) >= 6 && false !== stripos( $tt, $desc ) ) ) ) ) {
 				return true;
 			}
 		}
@@ -12864,15 +12893,10 @@ function cmp_payment_matches_reference_or_title( $payment, $target_reference = '
 		}
 	}
 
-	// 4. Raw JSON check for any occurrences
-	$raw_json = wp_json_encode( $payment );
-
-	if ( '' !== $clean_target_id && false !== stripos( $raw_json, $clean_target_id ) ) {
-		return true;
-	}
-
-	foreach ( $target_titles as $tt ) {
-		if ( strlen( $tt ) >= 3 && false !== stripos( $raw_json, $tt ) ) {
+	// 4. Raw JSON check ONLY for unique IDs / long slugs (never loose titles!)
+	if ( '' !== $clean_target_id && ( 0 === stripos( $clean_target_id, 'pl_' ) || 0 === stripos( $clean_target_id, 'plink_' ) || strlen( $clean_target_id ) >= 6 ) ) {
+		$raw_json = wp_json_encode( $payment );
+		if ( false !== stripos( $raw_json, $clean_target_id ) ) {
 			return true;
 		}
 	}
@@ -14326,6 +14350,7 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 	$page_num      = 0;
 	$failed_orders = array();
 	$qty_sold      = 0;
+	$strict_notice = '';
 
 	// 1. Direct Payment Pages API support (pl_...)
 	if ( 0 === stripos( $clean_id, 'pl_' ) ) {
@@ -14510,8 +14535,8 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				++$page_num;
 			} while ( $page_num < $max_pages );
 
-			// Only inspect Razorpay Orders API when unidentified payments need disambiguation (saves API latency on normal imports).
-			if ( ! empty( $unidentified_captured ) && ( $has_same_amount_other_pages || ( $qty_sold > 0 && count( $unidentified_captured ) > $qty_sold ) ) ) {
+			// Inspect Razorpay Orders API for any unidentified payments so order notes/receipt can verify exact Page ID ownership.
+			if ( ! empty( $unidentified_captured ) ) {
 				$orders_by_id = array();
 				$o_skip       = 0;
 				$o_page_num   = 0;
@@ -14582,7 +14607,8 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 							( strlen( $page_slug ) >= 4 && cmp_payment_matches_reference_or_title( $aug_pay, $page_slug ) );
 
 						if ( $explicit_ord_match ) {
-							$verified_captured[] = $u_pay;
+							// Keep merged order metadata so batch ownership realignment recognizes this Page ID.
+							$verified_captured[] = $aug_pay;
 						} else {
 							$still_unidentified[] = $u_pay;
 						}
@@ -14591,7 +14617,22 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			}
 
-			$matched_captured = array_merge( $verified_captured, $unidentified_captured );
+			// Enforce strict Page ID ownership: NEVER accept unlabelled same-amount payments when multiple pages share this fee or counts exceed quantity_sold.
+			$total_candidate_count = count( $verified_captured ) + count( $unidentified_captured );
+			if ( $has_same_amount_other_pages || ( $qty_sold > 0 && $total_candidate_count > $qty_sold ) ) {
+				$matched_captured = $verified_captured;
+				if ( empty( $matched_captured ) && ! empty( $unidentified_captured ) ) {
+					$strict_notice = sprintf(
+						/* translators: 1: Payment Page ID, 2: unlabelled same-amount payment count, 3: page quantity_sold */
+						__( 'Strict Page ID check skipped %2$d unlabelled same-fee payment(s) because Razorpay API did not attach Page ID %1$s and other Razorpay pages share the same fee (page reports %3$d registration(s)). Upload this Payment Page\'s CSV via "Import CSV / Excel" to import exact students.', 'class-manager-pro' ),
+						$clean_id,
+						count( $unidentified_captured ),
+						$qty_sold
+					);
+				}
+			} else {
+				$matched_captured = array_merge( $verified_captured, $unidentified_captured );
+			}
 
 			foreach ( $matched_captured as $c_pay ) {
 				$p_id = sanitize_text_field( $c_pay['id'] );
@@ -14606,7 +14647,7 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 	}
 
 	// 2. Generic payments scanning fallback if no direct payment page payments were resolved
-	if ( empty( $payment_ids ) ) {
+	if ( empty( $payment_ids ) && '' === $strict_notice ) {
 		$skip     = 0;
 		$page_num = 0;
 		do {
@@ -14698,6 +14739,7 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 		'payments_data'    => $preview_payments,
 		'failed_orders'    => $failed_orders,
 		'quantity_sold'    => (int) $qty_sold,
+		'strict_notice'    => $strict_notice,
 		'page_meta'        => array(
 			'form_name'       => $final_name,
 			'payment_page_id' => $clean_id,
@@ -14877,6 +14919,9 @@ function cmp_prepare_razorpay_page_import_session( $page_id, $batch_id, $page_na
 	}
 
 	if ( empty( $metadata['payment_ids'] ) ) {
+		if ( ! empty( $metadata['strict_notice'] ) ) {
+			return new WP_Error( 'cmp_import_page_strict_mismatch', (string) $metadata['strict_notice'] );
+		}
 		return new WP_Error( 'cmp_import_page_empty', __( 'No captured payments were found for this Razorpay Payment Page.', 'class-manager-pro' ) );
 	}
 
@@ -15594,14 +15639,11 @@ function cmp_sync_all_razorpay_payment_pages( $args = array() ) {
 
 		if ( ! $matched_batch && ! empty( $pp_meta['page_name'] ) ) {
 			foreach ( $all_batches as $b ) {
-				if ( false !== stripos( $b->batch_name, $pp_meta['page_name'] ) || false !== stripos( $pp_meta['page_name'], $b->batch_name ) || ( ! empty( $b->class_name ) && ( false !== stripos( $b->class_name, $pp_meta['page_name'] ) || false !== stripos( $pp_meta['page_name'], $b->class_name ) ) ) ) {
+				if ( 0 === strcasecmp( trim( (string) $b->batch_name ), trim( (string) $pp_meta['page_name'] ) ) || ( ! empty( $b->class_name ) && 0 === strcasecmp( trim( (string) $b->class_name ), trim( (string) $pp_meta['page_name'] ) ) ) ) {
 					$matched_batch = $b;
 					break;
 				}
 			}
-		}
-		if ( ! $matched_batch && ! empty( $all_batches ) && 1 === count( $all_batches ) ) {
-			$matched_batch = $all_batches[0];
 		}
 
 		if ( ! $matched_batch ) {
@@ -16279,6 +16321,9 @@ function cmp_import_razorpay_page_to_batch( $page_id, $batch_id ) {
 	$batch = cmp_get_batch( (int) $batch->id );
 
 	if ( empty( $metadata['payment_ids'] ) ) {
+		if ( ! empty( $metadata['strict_notice'] ) ) {
+			return new WP_Error( 'cmp_import_page_strict_mismatch', (string) $metadata['strict_notice'] );
+		}
 		return new WP_Error( 'cmp_import_page_empty', __( 'No captured payments were found for this Razorpay Payment Link/Page.', 'class-manager-pro' ) );
 	}
 

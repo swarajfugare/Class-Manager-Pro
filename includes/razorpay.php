@@ -515,8 +515,6 @@ class CMP_Razorpay_Webhook {
 					)
 				);
 
-				$active_pl_candidates = array();
-
 				foreach ( $configured_batches as $cb ) {
 					$cb_fee = (float) $cb->effective_fee;
 
@@ -529,8 +527,12 @@ class CMP_Razorpay_Webhook {
 					$batch_titles = array_filter( array( $cb->batch_name, $cb->class_name, trim( (string) $cb->class_name . ' ' . (string) $cb->batch_name ) ) );
 
 					$page_details = null;
+					$cb_pl_id     = '';
 					if ( function_exists( 'cmp_get_cached_razorpay_page_details' ) ) {
 						$page_details = cmp_get_cached_razorpay_page_details( $page_id );
+						if ( ! empty( $page_details['id'] ) ) {
+							$cb_pl_id = (string) $page_details['id'];
+						}
 						if ( ! empty( $page_details['title'] ) ) {
 							$batch_titles[] = $page_details['title'];
 						}
@@ -547,9 +549,18 @@ class CMP_Razorpay_Webhook {
 						}
 					}
 
+					if ( '' === $cb_pl_id && preg_match( '/\b(pl_[A-Za-z0-9_]+)\b/i', $page_id, $m ) ) {
+						$cb_pl_id = $m[1];
+					}
+
+					// Strict Page ID guard: if webhook carries an explicit payment_page_id, it MUST match this batch's page ID.
+					if ( '' !== $p_page_ref && '' !== $cb_pl_id && 0 !== strcasecmp( $p_page_ref, $cb_pl_id ) ) {
+						continue;
+					}
+
 					$batch_titles = array_values( array_unique( array_filter( $batch_titles ) ) );
 
-					// Priority A: Reference or title matches payment (or order) payload
+					// Priority A: Explicit Page ID, slug, short URL, or page/order title matches
 					if ( cmp_payment_matches_reference_or_title( $payment, $page_id, $batch_titles ) || ( ! empty( $order ) && cmp_payment_matches_reference_or_title( $order, $page_id, $batch_titles ) ) ) {
 						$batch    = $cb;
 						$batch_id = (int) $cb->id;
@@ -557,72 +568,13 @@ class CMP_Razorpay_Webhook {
 						break;
 					}
 
-					if ( '' !== $possible_title ) {
+					if ( '' !== $possible_title && strlen( $possible_title ) >= 4 ) {
 						foreach ( $batch_titles as $bt ) {
-							if ( strlen( $bt ) >= 3 && ( false !== stripos( $bt, $possible_title ) || false !== stripos( $possible_title, $bt ) ) ) {
+							if ( strlen( $bt ) >= 5 && ( 0 === strcasecmp( $bt, $possible_title ) || false !== stripos( $possible_title, $bt ) ) ) {
 								$batch    = $cb;
 								$batch_id = (int) $cb->id;
 								$class_id = (int) $cb->class_id;
 								break 2;
-							}
-						}
-					}
-
-					// Collect active Payment Page candidates for strict live Payment Page verification
-					// (when Razorpay omits pl_ ID & title from payment.captured webhook payload)
-					if ( 'active' === $cb->status && is_array( $page_details ) && ! empty( $page_details['id'] ) && 0 === stripos( $page_details['id'], 'pl_' ) ) {
-						if ( '' !== $p_page_ref && 0 !== strcasecmp( $p_page_ref, $page_details['id'] ) ) {
-							continue;
-						}
-						if ( '' !== $page_details['status'] && 'active' !== $page_details['status'] ) {
-							continue;
-						}
-						if ( ! empty( $page_details['unit_amount'] ) && $payment_minor > 0 && (int) $page_details['unit_amount'] !== $payment_minor ) {
-							continue;
-						}
-						if ( ! empty( $page_details['created_at'] ) && $payment_ts > 0 && $payment_ts < ( (int) $page_details['created_at'] - 120 ) ) {
-							continue;
-						}
-						$active_pl_candidates[] = array(
-							'batch'   => $cb,
-							'page_id' => $page_details['id'],
-						);
-					}
-				}
-
-				// Priority B: Strict Payment Page verification for webhooks missing page title/ID
-				if ( ! $batch_id && ! empty( $active_pl_candidates ) ) {
-					$has_udf = isset( $meta['full_name'] ) || isset( $meta['phone'] ) || isset( $meta['email'] ) || isset( $meta['city'] ) || isset( $meta['name'] ) || ! empty( $payment['contact'] ) || ! empty( $payment['email'] );
-
-					if ( $has_udf ) {
-						if ( 1 === count( $active_pl_candidates ) ) {
-							$matched_cb = $active_pl_candidates[0]['batch'];
-							$batch      = $matched_cb;
-							$batch_id   = (int) $matched_cb->id;
-							$class_id   = (int) $matched_cb->class_id;
-						} elseif ( function_exists( 'cmp_get_cached_razorpay_page_details' ) ) {
-							// Disambiguate multiple active batches with same fee using live Razorpay quantity_sold vs DB count
-							$delta_matches = array();
-							foreach ( $active_pl_candidates as $cand ) {
-								$live_details = cmp_get_cached_razorpay_page_details( $cand['page_id'], true );
-								$qty_sold     = isset( $live_details['quantity_sold'] ) ? (int) $live_details['quantity_sold'] : 0;
-								if ( $qty_sold <= 0 ) {
-									continue;
-								}
-								$db_count = (int) $wpdb->get_var(
-									$wpdb->prepare(
-										"SELECT COUNT(id) FROM " . cmp_table( 'payments' ) . " WHERE batch_id = %d AND payment_mode = 'razorpay' AND is_deleted = 0",
-										(int) $cand['batch']->id
-									)
-								);
-								if ( $qty_sold > $db_count ) {
-									$delta_matches[] = $cand['batch'];
-								}
-							}
-							if ( 1 === count( $delta_matches ) ) {
-								$batch    = $delta_matches[0];
-								$batch_id = (int) $batch->id;
-								$class_id = (int) $batch->class_id;
 							}
 						}
 					}

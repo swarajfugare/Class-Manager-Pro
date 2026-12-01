@@ -212,6 +212,11 @@ function cmp_render_razorpay_import_page() {
 								<p><?php esc_html_e( 'Large pages are imported in AJAX batches to avoid timeouts.', 'class-manager-pro' ); ?></p>
 							<?php endif; ?>
 						</div>
+						<?php if ( ! empty( $page_preview['ambiguous_same_amount'] ) && ! empty( $page_preview['ambiguous_message'] ) ) : ?>
+							<div class="cmp-callout cmp-callout-warning">
+								<p><strong><?php esc_html_e( 'Same-Fee Page Protection Active:', 'class-manager-pro' ); ?></strong> <?php echo esc_html( $page_preview['ambiguous_message'] ); ?></p>
+							</div>
+						<?php endif; ?>
 
 						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="cmp-inline-form cmp-space-top" data-cmp-ajax-import="razorpay-connection" data-cmp-feedback="#cmp-razorpay-connection-feedback" data-cmp-busy-label="<?php esc_attr_e( 'Testing connection...', 'class-manager-pro' ); ?>">
 							<input type="hidden" name="action" value="cmp_test_razorpay_connection">

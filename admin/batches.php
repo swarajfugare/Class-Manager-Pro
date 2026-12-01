@@ -221,8 +221,46 @@ function cmp_render_batch_import_tools( $batch, $return_page = 'cmp-batches', $r
 				</form>
 				<a class="button" href="<?php echo esc_url( $import_workspace_url ); ?>"><?php esc_html_e( 'Preview Payments', 'class-manager-pro' ); ?></a>
 				<a class="button" href="<?php echo esc_url( $import_workspace_url . '#cmp-student-file-import' ); ?>"><?php esc_html_e( 'Import CSV / Excel', 'class-manager-pro' ); ?></a>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="cmp-inline-form" onsubmit="return window.confirm('<?php echo esc_js( __( 'Remove Razorpay-imported payments in this batch? Temp Link / UTR / Cash / Manual students will NOT be deleted.', 'class-manager-pro' ) ); ?>');">
+					<input type="hidden" name="action" value="cmp_reset_batch_razorpay_imports">
+					<input type="hidden" name="batch_id" value="<?php echo esc_attr( (int) $batch->id ); ?>">
+					<input type="hidden" name="return_page" value="<?php echo esc_attr( $return_page ); ?>">
+					<input type="hidden" name="return_action" value="<?php echo esc_attr( $return_action ); ?>">
+					<?php wp_nonce_field( 'cmp_reset_batch_razorpay_imports' ); ?>
+					<?php submit_button( __( 'Reset Mixed Razorpay Imports', 'class-manager-pro' ), 'secondary', 'submit', false ); ?>
+				</form>
 			</div>
 			<p class="cmp-muted" id="cmp-batch-import-feedback-<?php echo esc_attr( (int) $batch->id ); ?>"><?php esc_html_e( 'Click "Import Students from Razorpay" to directly sync payments for this batch without leaving this page.', 'class-manager-pro' ); ?></p>
+			<?php
+			$norm_ref     = function_exists( 'cmp_normalize_razorpay_page_reference' ) ? cmp_normalize_razorpay_page_reference( $batch->razorpay_page_id ) : array();
+			$clean_pl_id  = ! empty( $norm_ref['payment_page_id'] ) ? (string) $norm_ref['payment_page_id'] : '';
+			$raw_link     = ! empty( $batch->razorpay_link ) ? trim( (string) $batch->razorpay_link ) : '';
+			$base_rzp_url = '';
+			if ( 0 === strpos( $raw_link, 'http' ) ) {
+				$base_rzp_url = $raw_link;
+			} elseif ( '' !== $clean_pl_id ) {
+				$base_rzp_url = 'https://pages.razorpay.com/' . rawurlencode( $clean_pl_id ) . '/view';
+			}
+			?>
+			<div class="cmp-callout cmp-callout-info" style="margin-top:12px;">
+				<p><strong><?php esc_html_e( 'Exact Per-Batch Razorpay Tracking System:', 'class-manager-pro' ); ?></strong></p>
+				<?php if ( '' !== $base_rzp_url ) : ?>
+					<?php
+					$tagged_params = array( 'batch_id' => (int) $batch->id );
+					if ( '' !== $clean_pl_id ) {
+						$tagged_params['payment_page_id'] = $clean_pl_id;
+					}
+					$tagged_rzp_url = add_query_arg( $tagged_params, $base_rzp_url );
+					?>
+					<p style="margin:6px 0;">
+						<label for="cmp-tagged-rzp-url-<?php echo esc_attr( (int) $batch->id ); ?>"><strong><?php esc_html_e( 'Tagged Batch Payment URL:', 'class-manager-pro' ); ?></strong></label><br>
+						<input id="cmp-tagged-rzp-url-<?php echo esc_attr( (int) $batch->id ); ?>" type="text" readonly class="large-text code" value="<?php echo esc_url( $tagged_rzp_url ); ?>" onclick="this.select();" style="max-width:100%;margin-top:4px;">
+					</p>
+				<?php endif; ?>
+				<p class="cmp-muted" style="margin:4px 0 0;">
+					<?php esc_html_e( '1) Because Razorpay shares ₹100 / same-fee payments across Payment Pages without page IDs in API results, add optional fields named "batch_id" and "payment_page_id" on your Razorpay Payment Page and share the Tagged Batch Payment URL above for automatic 100% exact webhook & sync routing. 2) For older payments, download that Payment Page\'s own CSV from Razorpay Dashboard and upload it via "Import CSV / Excel" (if another batch accidentally received any row, CSV upload automatically reclaims it back here).', 'class-manager-pro' ); ?>
+				</p>
+			</div>
 		<?php endif; ?>
 	</section>
 	<?php

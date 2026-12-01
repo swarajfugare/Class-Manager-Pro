@@ -11783,7 +11783,7 @@ function cmp_razorpay_api_get( $path, $query = array(), $args = array() ) {
 	$args = wp_parse_args(
 		$args,
 		array(
-			'timeout'     => 45,
+			'timeout'     => 30,
 			'redirection' => 5,
 			'headers'     => array(),
 			'retries'     => 1,
@@ -11794,14 +11794,33 @@ function cmp_razorpay_api_get( $path, $query = array(), $args = array() ) {
 		array(
 			'Authorization' => 'Basic ' . base64_encode( $credentials['key_id'] . ':' . $credentials['secret'] ),
 			'Accept'        => 'application/json',
-			'Connection'    => 'close',
 		),
 		is_array( $args['headers'] ) ? $args['headers'] : array()
 	);
 
-	$timeout      = absint( $args['timeout'] ) > 0 ? absint( $args['timeout'] ) : 45;
+	$timeout      = absint( $args['timeout'] ) > 0 ? absint( $args['timeout'] ) : 30;
 	$max_attempts = 1 + min( 2, max( 0, absint( $args['retries'] ) ) );
 	$response     = null;
+
+	// Force IPv4 & 12s connect timeout on api.razorpay.com to prevent IPv6/socket cURL 28 stalls.
+	$curl_ipv4_hook = static function ( $handle, $parsed_args = null, $request_url = '' ) use ( $timeout ) {
+		if ( '' !== $request_url && false === strpos( (string) $request_url, 'api.razorpay.com' ) ) {
+			return;
+		}
+		if ( defined( 'CURL_IPRESOLVE_V4' ) && function_exists( 'curl_setopt' ) ) {
+			@curl_setopt( $handle, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+		if ( defined( 'CURLOPT_CONNECTTIMEOUT' ) && function_exists( 'curl_setopt' ) ) {
+			@curl_setopt( $handle, CURLOPT_CONNECTTIMEOUT, 12 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+		if ( defined( 'CURLOPT_TIMEOUT' ) && function_exists( 'curl_setopt' ) ) {
+			@curl_setopt( $handle, CURLOPT_TIMEOUT, $timeout ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		}
+	};
+
+	if ( function_exists( 'add_action' ) ) {
+		add_action( 'http_api_curl', $curl_ipv4_hook, 10, 3 );
+	}
 
 	for ( $attempt = 1; $attempt <= $max_attempts; $attempt++ ) {
 		$response = wp_remote_get(
@@ -11823,9 +11842,22 @@ function cmp_razorpay_api_get( $path, $query = array(), $args = array() ) {
 		}
 	}
 
+	if ( function_exists( 'remove_action' ) ) {
+		remove_action( 'http_api_curl', $curl_ipv4_hook, 10 );
+	}
+
 	if ( is_wp_error( $response ) ) {
 		cmp_log_event( 'error', 'Razorpay API request failed.', array( 'path' => $path, 'message' => $response->get_error_message() ) );
-		return $response;
+		return new WP_Error(
+			$response->get_error_code(),
+			sprintf(
+				/* translators: 1: API path 2: raw error message */
+				__( 'Razorpay API (%1$s): %2$s', 'class-manager-pro' ),
+				$path,
+				$response->get_error_message()
+			),
+			$response->get_error_data()
+		);
 	}
 
 	$code = (int) wp_remote_retrieve_response_code( $response );
@@ -14458,13 +14490,6 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 			}
 
 			$cached_pages_list = get_transient( 'cmp_rzp_all_pages_v1' );
-			if ( ! is_array( $cached_pages_list ) && ! $has_same_amount_other_pages ) {
-				$quick_pages_res   = cmp_razorpay_api_get( 'payment_pages', array( 'count' => 50 ), array( 'timeout' => 25, 'retries' => 0 ) );
-				$cached_pages_list = ( ! is_wp_error( $quick_pages_res ) && isset( $quick_pages_res['items'] ) && is_array( $quick_pages_res['items'] ) )
-					? $quick_pages_res['items']
-					: array();
-			}
-
 			if ( is_array( $cached_pages_list ) ) {
 				foreach ( $cached_pages_list as $op ) {
 					if ( ! is_array( $op ) || empty( $op['id'] ) || 0 === strcasecmp( (string) $op['id'], $clean_id ) ) {
@@ -14513,12 +14538,12 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 			$matched_captured      = array();
 			$matched_failed        = array();
 			$skip                  = 0;
-			$max_pages             = 10;
+			$max_pages             = 5;
 			$page_num              = 0;
 
 			do {
 				$pay_params = array(
-					'count' => 50,
+					'count' => 100,
 					'skip'  => $skip,
 				);
 				if ( $from_ts > 0 ) {
@@ -14605,7 +14630,7 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 					}
 				}
 
-				if ( count( $p_items ) < 50 ) {
+				if ( count( $p_items ) < 100 ) {
 					break;
 				}
 
@@ -14613,7 +14638,7 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				++$page_num;
 			} while ( $page_num < $max_pages );
 
-			// Inspect Razorpay Orders API selectively ONLY for unidentified payments that actually have an order_id.
+			// Inspect individual Razorpay Orders only when <= 5 unidentified payments need disambiguation (never block on heavy /orders bulk scan).
 			$needed_order_ids = array();
 			foreach ( $unidentified_captured as $u_pay ) {
 				if ( ! empty( $u_pay['order_id'] ) && is_scalar( $u_pay['order_id'] ) ) {
@@ -14621,42 +14646,13 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			}
 
-			if ( ! empty( $needed_order_ids ) ) {
+			if ( ! empty( $needed_order_ids ) && count( $needed_order_ids ) <= 5 ) {
 				$orders_by_id = array();
-				if ( count( $needed_order_ids ) <= 6 ) {
-					foreach ( array_keys( $needed_order_ids ) as $single_ord_id ) {
-						$ord_res = cmp_razorpay_api_get( 'orders/' . rawurlencode( $single_ord_id ), array(), array( 'timeout' => 20 ) );
-						if ( ! is_wp_error( $ord_res ) && is_array( $ord_res ) && ! empty( $ord_res['id'] ) ) {
-							$orders_by_id[ (string) $ord_res['id'] ] = $ord_res;
-						}
+				foreach ( array_keys( $needed_order_ids ) as $single_ord_id ) {
+					$ord_res = cmp_razorpay_api_get( 'orders/' . rawurlencode( $single_ord_id ), array(), array( 'timeout' => 12, 'retries' => 0 ) );
+					if ( ! is_wp_error( $ord_res ) && is_array( $ord_res ) && ! empty( $ord_res['id'] ) ) {
+						$orders_by_id[ (string) $ord_res['id'] ] = $ord_res;
 					}
-				} else {
-					$o_skip     = 0;
-					$o_page_num = 0;
-					do {
-						$order_params = array(
-							'count' => 50,
-							'skip'  => $o_skip,
-						);
-						if ( $from_ts > 0 ) {
-							$order_params['from'] = $from_ts;
-						}
-						$orders_res = cmp_razorpay_api_get( 'orders', $order_params, array( 'timeout' => 30 ) );
-						if ( is_wp_error( $orders_res ) || empty( $orders_res['items'] ) || ! is_array( $orders_res['items'] ) ) {
-							break;
-						}
-						foreach ( $orders_res['items'] as $ord ) {
-							if ( is_array( $ord ) && ! empty( $ord['id'] ) ) {
-								$orders_by_id[ (string) $ord['id'] ] = $ord;
-								unset( $needed_order_ids[ (string) $ord['id'] ] );
-							}
-						}
-						if ( empty( $needed_order_ids ) || count( $orders_res['items'] ) < 50 ) {
-							break;
-						}
-						$o_skip += count( $orders_res['items'] );
-						++$o_page_num;
-					} while ( $o_page_num < 4 );
 				}
 
 				if ( ! empty( $orders_by_id ) ) {

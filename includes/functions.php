@@ -14557,10 +14557,13 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 			$target_titles = array_values( array_unique( array_filter( array_merge( array( $page_name, $page_title ), $item_titles ) ) ) );
 			$item_tokens   = array_values( array_unique( array_filter( $item_tokens ) ) );
 
-			// Discover other same-fee / competitor Payment Pages fast from local batches DB + cached catalog (avoid heavy multi-page API scan).
+			// Discover other same-fee / competitor Payment Pages fast from local batches DB + cached catalog.
 			$other_pages                 = array();
 			$has_same_amount_other_pages = false;
 			$seen_other_ids              = array();
+			$next_same_fee_created_at    = 0;
+			$earlier_active_same_fee     = false;
+			$overlapping_newer_labels    = array();
 
 			global $wpdb;
 			if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'get_results' ) ) {
@@ -14603,6 +14606,9 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 			}
 
 			$cached_pages_list = get_transient( 'cmp_rzp_all_pages_v1' );
+			if ( false === $cached_pages_list && function_exists( 'cmp_get_all_razorpay_payment_pages' ) ) {
+				$cached_pages_list = cmp_get_all_razorpay_payment_pages();
+			}
 			if ( is_array( $cached_pages_list ) ) {
 				foreach ( $cached_pages_list as $op ) {
 					if ( ! is_array( $op ) || empty( $op['id'] ) || 0 === strcasecmp( (string) $op['id'], $clean_id ) ) {
@@ -14628,10 +14634,22 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 						}
 					}
 					$op_status          = isset( $op['status'] ) ? strtolower( trim( (string) $op['status'] ) ) : 'active';
+					$op_created         = ! empty( $op['created_at'] ) ? (int) $op['created_at'] : 0;
 					$op_updated         = ! empty( $op['updated_at'] ) ? (int) $op['updated_at'] : 0;
 					$op_overlaps_window = ( 'active' === $op_status ) || ( $op_qty_sold > 0 && ( 0 === $from_ts || 0 === $op_updated || $op_updated >= $from_ts ) );
 					if ( $op_same_amount && $op_overlaps_window ) {
 						$has_same_amount_other_pages = true;
+						if ( $created_at > 0 && $op_created > $created_at ) {
+							if ( 0 === $next_same_fee_created_at || $op_created < $next_same_fee_created_at ) {
+								$next_same_fee_created_at = $op_created;
+							}
+							if ( $op_qty_sold > 0 && count( $overlapping_newer_labels ) < 3 ) {
+								$lbl = ! empty( $op['title'] ) ? sanitize_text_field( $op['title'] ) : sanitize_text_field( $op['id'] );
+								$overlapping_newer_labels[] = sprintf( '%s (%d)', $lbl, $op_qty_sold );
+							}
+						} elseif ( $created_at > 0 && $op_created > 0 && $op_created < $created_at ) {
+							$earlier_active_same_fee = true;
+						}
 					}
 					$op_id = sanitize_text_field( $op['id'] );
 					if ( ! isset( $seen_other_ids[ $op_id ] ) ) {
@@ -15012,23 +15030,35 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			}
 
-			// Exclude unlabelled payments already owned in WP by another configured batch whose page started after this page.
+			// Exclude unlabelled payments already owned in WP by another configured batch that either started after this page OR is clean (not overflowing its own quantity_sold).
 			if ( ! empty( $unidentified_captured ) && isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'get_results' ) && method_exists( $wpdb, 'prepare' ) ) {
 				$db_owned_rows = $wpdb->get_results(
 					$wpdb->prepare(
-						'SELECT p.transaction_id, b.razorpay_page_id, b.razorpay_link
+						'SELECT p.transaction_id, p.batch_id, b.razorpay_page_id, b.razorpay_link
 						FROM ' . cmp_table( 'payments' ) . ' p
 						INNER JOIN ' . cmp_table( 'batches' ) . ' b ON b.id = p.batch_id
 						WHERE p.is_deleted = 0
 						  AND p.transaction_id <> ""
 						  AND ( ( b.razorpay_page_id IS NOT NULL AND b.razorpay_page_id <> "" ) OR ( b.razorpay_link IS NOT NULL AND b.razorpay_link <> "" ) )
-						  AND b.razorpay_page_id <> %s',
+						  AND ( b.razorpay_page_id IS NULL OR b.razorpay_page_id <> %s )',
 						$clean_id
 					)
 				);
-				$claimed_by_newer = array();
+				$claimed_by_other = array();
 				if ( ! empty( $db_owned_rows ) ) {
-					$page_ts_cache = array();
+					$batch_row_counts = array();
+					foreach ( $db_owned_rows as $db_row ) {
+						if ( empty( $db_row->transaction_id ) || empty( $db_row->batch_id ) ) {
+							continue;
+						}
+						$bid = (int) $db_row->batch_id;
+						if ( ! isset( $batch_row_counts[ $bid ] ) ) {
+							$batch_row_counts[ $bid ] = 0;
+						}
+						++$batch_row_counts[ $bid ];
+					}
+
+					$page_det_cache = array();
 					foreach ( $db_owned_rows as $db_row ) {
 						if ( empty( $db_row->transaction_id ) ) {
 							continue;
@@ -15042,24 +15072,40 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 						if ( '' === $other_id || 0 === strcasecmp( $other_id, $clean_id ) ) {
 							continue;
 						}
-						if ( ! isset( $page_ts_cache[ $other_id ] ) ) {
-							$o_det                      = cmp_get_cached_razorpay_page_details( $other_id );
-							$page_ts_cache[ $other_id ] = ! empty( $o_det['created_at'] ) ? (int) $o_det['created_at'] : 0;
+						if ( ! isset( $page_det_cache[ $other_id ] ) ) {
+							$o_det                       = cmp_get_cached_razorpay_page_details( $other_id );
+							$page_det_cache[ $other_id ] = array(
+								'created_at'    => ! empty( $o_det['created_at'] ) ? (int) $o_det['created_at'] : 0,
+								'quantity_sold' => ! empty( $o_det['quantity_sold'] ) ? (int) $o_det['quantity_sold'] : 0,
+							);
 						}
-						if ( $page_ts_cache[ $other_id ] > $created_at && $created_at > 0 ) {
-							$claimed_by_newer[ sanitize_text_field( (string) $db_row->transaction_id ) ] = $page_ts_cache[ $other_id ];
+
+						$other_created = $page_det_cache[ $other_id ]['created_at'];
+						$other_sold    = $page_det_cache[ $other_id ]['quantity_sold'];
+						$bid           = ! empty( $db_row->batch_id ) ? (int) $db_row->batch_id : 0;
+						$bid_count     = ( $bid > 0 && isset( $batch_row_counts[ $bid ] ) ) ? (int) $batch_row_counts[ $bid ] : 0;
+
+						$is_newer_page = ( $other_created > $created_at && $created_at > 0 );
+						$is_clean_batch = ( $other_sold > 0 && $bid_count > 0 && $bid_count <= $other_sold );
+
+						if ( $is_newer_page || $is_clean_batch ) {
+							$claimed_by_other[ sanitize_text_field( (string) $db_row->transaction_id ) ] = $is_clean_batch ? 0 : $other_created;
 						}
 					}
 				}
-				if ( ! empty( $claimed_by_newer ) ) {
+				if ( ! empty( $claimed_by_other ) ) {
 					$unidentified_captured = array_values(
 						array_filter(
 							$unidentified_captured,
-							static function ( $item ) use ( $claimed_by_newer ) {
+							static function ( $item ) use ( $claimed_by_other ) {
 								$pid = isset( $item['id'] ) ? sanitize_text_field( (string) $item['id'] ) : '';
-								if ( '' !== $pid && isset( $claimed_by_newer[ $pid ] ) ) {
+								if ( '' !== $pid && isset( $claimed_by_other[ $pid ] ) ) {
+									$newer_ts = (int) $claimed_by_other[ $pid ];
+									if ( 0 === $newer_ts ) {
+										return false;
+									}
 									$item_ts = isset( $item['created_at'] ) ? (int) $item['created_at'] : 0;
-									if ( 0 === $item_ts || $item_ts >= ( $claimed_by_newer[ $pid ] - 120 ) ) {
+									if ( 0 === $item_ts || $item_ts >= ( $newer_ts - 120 ) ) {
 										return false;
 									}
 								}
@@ -15070,23 +15116,59 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			}
 
-			// Enforce strict Page ID ownership, while allowing exact window pigeonhole proof when total candidates since creation fit inside quantity_sold.
+			// Enforce strict Page ID ownership, while allowing exact window pigeonhole proof (full or pre-next-page window) when candidates fit quantity_sold.
 			$total_candidate_count = count( $verified_captured ) + count( $unidentified_captured );
 			$exact_window_proof    = ( ! $payments_scan_truncated && $qty_sold > 0 && $total_candidate_count > 0 && $total_candidate_count <= $qty_sold );
-			if ( ( $has_same_amount_other_pages && ! $exact_window_proof ) || ( $qty_sold > 0 && $total_candidate_count > $qty_sold ) ) {
+
+			// Check pre-overlap window [created_at, next_same_fee_created_at] if no active earlier page overlapped and all target sales happened before next same-fee page existed.
+			$pre_overlap_proof = false;
+			if ( ! $exact_window_proof && $has_same_amount_other_pages && ! $payments_scan_truncated && ! $earlier_active_same_fee && $qty_sold > 0 && $next_same_fee_created_at > $created_at && $created_at > 0 ) {
+				$pre_ver   = array();
+				$pre_unid  = array();
+				foreach ( $verified_captured as $vc_item ) {
+					$its = isset( $vc_item['created_at'] ) ? (int) $vc_item['created_at'] : 0;
+					if ( $its > 0 && $its < ( $next_same_fee_created_at - 120 ) ) {
+						$pre_ver[] = $vc_item;
+					}
+				}
+				foreach ( $unidentified_captured as $uc_item ) {
+					$its = isset( $uc_item['created_at'] ) ? (int) $uc_item['created_at'] : 0;
+					if ( $its > 0 && $its < ( $next_same_fee_created_at - 120 ) ) {
+						$pre_unid[] = $uc_item;
+					}
+				}
+				$pre_total = count( $pre_ver ) + count( $pre_unid );
+				if ( $pre_total > 0 && $pre_total <= $qty_sold ) {
+					$pre_overlap_proof     = true;
+					$verified_captured     = $pre_ver;
+					$unidentified_captured = $pre_unid;
+					$total_candidate_count = $pre_total;
+				}
+			}
+
+			$window_proven = $exact_window_proof || $pre_overlap_proof;
+			if ( ( $has_same_amount_other_pages && ! $window_proven ) || ( $qty_sold > 0 && $total_candidate_count > $qty_sold ) ) {
 				$matched_captured = $verified_captured;
 				if ( empty( $matched_captured ) && ! empty( $unidentified_captured ) ) {
+					$overlap_hint = ! empty( $overlapping_newer_labels )
+						? ' ' . sprintf(
+							/* translators: %s: newer overlapping page titles */
+							__( 'Overlapping newer same-fee pages: %s — import those newer batches first, or upload this Payment Page\'s CSV via "Import CSV / Excel" to import exact students.', 'class-manager-pro' ),
+							implode( ', ', $overlapping_newer_labels )
+						)
+						: ' ' . __( 'Upload this Payment Page\'s CSV via "Import CSV / Excel" to import exact students.', 'class-manager-pro' );
+
 					$strict_notice = sprintf(
 						/* translators: 1: Payment Page ID, 2: unlabelled same-amount payment count, 3: page quantity_sold */
-						__( 'Strict Page ID check skipped %2$d unlabelled same-fee payment(s) because Razorpay API did not attach Page ID %1$s and other Razorpay pages share the same fee (page reports %3$d registration(s)). Upload this Payment Page\'s CSV via "Import CSV / Excel" to import exact students.', 'class-manager-pro' ),
+						__( 'Strict Page ID check skipped %2$d unlabelled same-fee payment(s) because Razorpay API did not attach Page ID %1$s and other Razorpay pages share the same fee (page reports %3$d registration(s)).', 'class-manager-pro' ),
 						$clean_id,
 						count( $unidentified_captured ),
 						$qty_sold
-					);
+					) . $overlap_hint;
 				}
 			} else {
 				$matched_captured = array_merge( $verified_captured, $unidentified_captured );
-				if ( $exact_window_proof ) {
+				if ( $window_proven ) {
 					foreach ( $matched_captured as &$mc_item ) {
 						if ( empty( $mc_item['_cmp_verified_page_id'] ) ) {
 							$mc_item['_cmp_verified_page_id'] = $clean_id;

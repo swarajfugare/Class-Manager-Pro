@@ -616,7 +616,7 @@
 	function runRazorpayImportSession(sessionId, nonce, $feedback, onComplete, retryCount) {
 		const attempts = Number(retryCount || 0);
 
-		requestRazorpayImportChunk(sessionId, nonce, 25).done(function (response) {
+		requestRazorpayImportChunk(sessionId, nonce, 12).done(function (response) {
 			if (!response || !response.success || !response.data) {
 				if (attempts < 3) {
 					updateFeedback($feedback, 'Import connection dropped. Retrying...', false);
@@ -934,7 +934,8 @@
 	}
 
 	function handleEntityActionFailure(xhr, $feedback) {
-		const message = xhr && xhr.responseJSON && xhr.responseJSON.data && xhr.responseJSON.data.message ? xhr.responseJSON.data.message : 'Request failed.';
+		const fallback = xhr && xhr.status ? 'Request failed (HTTP ' + xhr.status + ').' : 'Request failed.';
+		const message = xhr && xhr.responseJSON && xhr.responseJSON.data && xhr.responseJSON.data.message ? xhr.responseJSON.data.message : fallback;
 
 		updateFeedback($feedback, message, true);
 		showAdminNotice(message, 'error');

@@ -13484,56 +13484,101 @@ function cmp_clean_and_realign_batch_payments( $batch_id, $valid_payment_ids = a
 		LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id'
 	);
 
-	$realigned_count = 0;
-
+	$foreign_payments = array();
 	foreach ( $current_payments as $pmt ) {
 		$tx_id = trim( (string) $pmt->transaction_id );
-
-		// Only check Razorpay gateway payments (starts with pay_)
-		if ( '' === $tx_id || 0 !== stripos( $tx_id, 'pay_' ) ) {
+		if ( '' === $tx_id || 0 !== stripos( $tx_id, 'pay_' ) || isset( $valid_map[ $tx_id ] ) ) {
 			continue;
 		}
+		$foreign_payments[] = $pmt;
+	}
 
-		// Valid payment for this batch
-		if ( isset( $valid_map[ $tx_id ] ) ) {
+	if ( empty( $foreign_payments ) ) {
+		return 0;
+	}
+
+	// Precompute candidate batch page details ONCE before inspecting foreign payments.
+	$candidate_entries = array();
+	foreach ( $all_batches as $candidate_batch ) {
+		if ( (int) $candidate_batch->id === $batch_id || empty( $candidate_batch->razorpay_page_id ) ) {
 			continue;
 		}
+		$cand_details = function_exists( 'cmp_get_cached_razorpay_page_details' )
+			? cmp_get_cached_razorpay_page_details( $candidate_batch->razorpay_page_id )
+			: array();
+		$candidate_entries[] = array(
+			'batch'         => $candidate_batch,
+			'fee'           => (float) $candidate_batch->effective_fee,
+			'created_at'    => ! empty( $cand_details['created_at'] ) ? (int) $cand_details['created_at'] : 0,
+			'strict_titles' => array_values(
+				array_filter(
+					array(
+						! empty( $cand_details['title'] ) ? $cand_details['title'] : '',
+						! empty( $cand_details['slug'] ) ? $cand_details['slug'] : '',
+					)
+				)
+			),
+		);
+	}
 
-		// Misplaced payment! Find its rightful batch using strict fee + explicit page ID / page title validation
+	if ( empty( $candidate_entries ) ) {
+		return 0;
+	}
+
+	// Fetch foreign Razorpay payment details fast (individual if <= 5, otherwise 1-2 bulk pages instead of 150+ serial calls).
+	$rzp_payments_by_id = array();
+	if ( count( $foreign_payments ) <= 5 ) {
+		foreach ( $foreign_payments as $fpmt ) {
+			$ftx = trim( (string) $fpmt->transaction_id );
+			$res = cmp_razorpay_api_get( 'payments/' . rawurlencode( $ftx ), array(), array( 'timeout' => 12, 'retries' => 0 ) );
+			if ( ! is_wp_error( $res ) && is_array( $res ) && ! empty( $res['id'] ) ) {
+				$rzp_payments_by_id[ sanitize_text_field( $res['id'] ) ] = $res;
+			}
+		}
+	} else {
+		for ( $bpage = 0; $bpage < 2; $bpage++ ) {
+			$res = cmp_razorpay_api_get(
+				'payments',
+				array(
+					'count' => 100,
+					'skip'  => $bpage * 100,
+				),
+				array( 'timeout' => 20, 'retries' => 0 )
+			);
+			if ( is_wp_error( $res ) || empty( $res['items'] ) || ! is_array( $res['items'] ) ) {
+				break;
+			}
+			foreach ( $res['items'] as $bitem ) {
+				if ( is_array( $bitem ) && ! empty( $bitem['id'] ) ) {
+					$rzp_payments_by_id[ sanitize_text_field( $bitem['id'] ) ] = $bitem;
+				}
+			}
+			if ( count( $res['items'] ) < 100 ) {
+				break;
+			}
+		}
+	}
+
+	$realigned_count = 0;
+
+	foreach ( $foreign_payments as $pmt ) {
+		$tx_id        = trim( (string) $pmt->transaction_id );
 		$target_batch = null;
-		$rzp_pmt      = cmp_razorpay_api_get( 'payments/' . rawurlencode( $tx_id ) );
+		$rzp_pmt      = isset( $rzp_payments_by_id[ $tx_id ] ) ? $rzp_payments_by_id[ $tx_id ] : null;
 
-		if ( ! is_wp_error( $rzp_pmt ) && is_array( $rzp_pmt ) ) {
+		if ( is_array( $rzp_pmt ) ) {
 			$pmt_amount = cmp_razorpay_minor_to_major( isset( $rzp_pmt['amount'] ) ? $rzp_pmt['amount'] : 0 );
 			$pmt_ts     = isset( $rzp_pmt['created_at'] ) && is_numeric( $rzp_pmt['created_at'] ) ? (int) $rzp_pmt['created_at'] : 0;
 
-			foreach ( $all_batches as $candidate_batch ) {
-				if ( (int) $candidate_batch->id === $batch_id || empty( $candidate_batch->razorpay_page_id ) ) {
+			foreach ( $candidate_entries as $cand ) {
+				if ( $cand['fee'] > 0 && $pmt_amount > 0 && abs( $cand['fee'] - $pmt_amount ) >= 0.01 ) {
 					continue;
 				}
-				$cand_fee = (float) $candidate_batch->effective_fee;
-				if ( $cand_fee > 0 && $pmt_amount > 0 && abs( $cand_fee - $pmt_amount ) >= 0.01 ) {
+				if ( $cand['created_at'] > 0 && $pmt_ts > 0 && $pmt_ts < ( $cand['created_at'] - 120 ) ) {
 					continue;
 				}
-
-				$cand_page_details = function_exists( 'cmp_get_cached_razorpay_page_details' )
-					? cmp_get_cached_razorpay_page_details( $candidate_batch->razorpay_page_id )
-					: array();
-				if ( ! empty( $cand_page_details['created_at'] ) && $pmt_ts > 0 && $pmt_ts < ( (int) $cand_page_details['created_at'] - 120 ) ) {
-					continue;
-				}
-
-				$strict_titles = array_values(
-					array_filter(
-						array(
-							! empty( $cand_page_details['title'] ) ? $cand_page_details['title'] : '',
-							! empty( $cand_page_details['slug'] ) ? $cand_page_details['slug'] : '',
-						)
-					)
-				);
-
-				if ( cmp_payment_matches_reference_or_title( $rzp_pmt, $candidate_batch->razorpay_page_id, $strict_titles ) ) {
-					$target_batch = $candidate_batch;
+				if ( cmp_payment_matches_reference_or_title( $rzp_pmt, $cand['batch']->razorpay_page_id, $cand['strict_titles'] ) ) {
+					$target_batch = $cand['batch'];
 					break;
 				}
 			}
@@ -14822,12 +14867,9 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 						}
 						$ord_skip += count( $ord_bulk['items'] );
 						++$ord_page_num;
-					} while ( $ord_page_num < 3 );
-				}
-
-				$remaining_order_ids = array_values( array_diff( array_keys( $needed_order_ids ), array_keys( $orders_by_id ) ) );
-				if ( ! empty( $remaining_order_ids ) && count( $remaining_order_ids ) <= 15 ) {
-					foreach ( $remaining_order_ids as $single_ord_id ) {
+					} while ( $ord_page_num < 2 );
+				} else {
+					foreach ( array_keys( $needed_order_ids ) as $single_ord_id ) {
 						$ord_res = cmp_razorpay_api_get( 'orders/' . rawurlencode( $single_ord_id ), array(), array( 'timeout' => 12, 'retries' => 0 ) );
 						if ( ! is_wp_error( $ord_res ) && is_array( $ord_res ) && ! empty( $ord_res['id'] ) ) {
 							$orders_by_id[ (string) $ord_res['id'] ] = $ord_res;
@@ -14920,37 +14962,24 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 			}
 			if ( ! empty( $needed_invoice_ids ) ) {
 				$invoices_by_id = array();
-				if ( count( $needed_invoice_ids ) > 10 ) {
-					$inv_skip = 0;
-					$inv_page = 0;
-					do {
-						$inv_query = array(
-							'count' => 100,
-							'skip'  => $inv_skip,
-						);
-						if ( $from_ts > 0 ) {
-							$inv_query['from'] = $from_ts;
-						}
-						$inv_bulk = cmp_razorpay_api_get( 'invoices', $inv_query, array( 'timeout' => 20, 'retries' => 0 ) );
-						if ( is_wp_error( $inv_bulk ) || empty( $inv_bulk['items'] ) || ! is_array( $inv_bulk['items'] ) ) {
-							break;
-						}
+				if ( count( $needed_invoice_ids ) > 5 ) {
+					$inv_query = array(
+						'count' => 100,
+						'skip'  => 0,
+					);
+					if ( $from_ts > 0 ) {
+						$inv_query['from'] = $from_ts;
+					}
+					$inv_bulk = cmp_razorpay_api_get( 'invoices', $inv_query, array( 'timeout' => 18, 'retries' => 0 ) );
+					if ( ! is_wp_error( $inv_bulk ) && ! empty( $inv_bulk['items'] ) && is_array( $inv_bulk['items'] ) ) {
 						foreach ( $inv_bulk['items'] as $b_inv ) {
 							if ( is_array( $b_inv ) && ! empty( $b_inv['id'] ) ) {
 								$invoices_by_id[ (string) $b_inv['id'] ] = $b_inv;
 							}
 						}
-						if ( count( $inv_bulk['items'] ) < 100 ) {
-							break;
-						}
-						$inv_skip += count( $inv_bulk['items'] );
-						++$inv_page;
-					} while ( $inv_page < 2 );
-				}
-
-				$remaining_inv_ids = array_values( array_diff( array_keys( $needed_invoice_ids ), array_keys( $invoices_by_id ) ) );
-				if ( ! empty( $remaining_inv_ids ) && count( $remaining_inv_ids ) <= 10 ) {
-					foreach ( $remaining_inv_ids as $single_inv_id ) {
+					}
+				} else {
+					foreach ( array_keys( $needed_invoice_ids ) as $single_inv_id ) {
 						$inv_res = cmp_razorpay_api_get( 'invoices/' . rawurlencode( $single_inv_id ), array(), array( 'timeout' => 12, 'retries' => 0 ) );
 						if ( ! is_wp_error( $inv_res ) && is_array( $inv_res ) && ! empty( $inv_res['id'] ) ) {
 							$invoices_by_id[ (string) $inv_res['id'] ] = $inv_res;
@@ -16824,6 +16853,10 @@ function cmp_count_unique_razorpay_students( $payments ) {
  * @return array|WP_Error
  */
 function cmp_import_razorpay_page_to_batch( $page_id, $batch_id ) {
+	if ( function_exists( 'cmp_apply_student_import_execution_limits' ) ) {
+		cmp_apply_student_import_execution_limits();
+	}
+
 	$page_id = sanitize_text_field( $page_id );
 	$batch   = cmp_get_batch( absint( $batch_id ) );
 
@@ -16877,7 +16910,8 @@ function cmp_import_razorpay_page_to_batch( $page_id, $batch_id ) {
 		return $session;
 	}
 
-	if ( count( $metadata['payment_ids'] ) > 100 ) {
+	$is_ajax_import = function_exists( 'wp_doing_ajax' ) && wp_doing_ajax();
+	if ( ( $is_ajax_import && count( $metadata['payment_ids'] ) > 15 ) || count( $metadata['payment_ids'] ) > 100 ) {
 		return $session;
 	}
 
@@ -16885,10 +16919,6 @@ function cmp_import_razorpay_page_to_batch( $page_id, $batch_id ) {
 
 	if ( is_wp_error( $result ) ) {
 		return $result;
-	}
-
-	if ( ! empty( $metadata['payment_ids'] ) ) {
-		cmp_clean_and_realign_batch_payments( (int) $batch->id, $metadata['payment_ids'] );
 	}
 
 	return array(

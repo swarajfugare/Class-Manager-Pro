@@ -626,15 +626,27 @@ class CMP_Razorpay_Webhook {
 			return $payload['payload']['payment_link']['entity'];
 		}
 
+		if ( isset( $payload['payload']['payment_page']['entity'] ) && is_array( $payload['payload']['payment_page']['entity'] ) ) {
+			return $payload['payload']['payment_page']['entity'];
+		}
+
 		if ( isset( $payload['payment_link']['entity'] ) && is_array( $payload['payment_link']['entity'] ) ) {
 			return $payload['payment_link']['entity'];
+		}
+
+		if ( isset( $payload['payment_page']['entity'] ) && is_array( $payload['payment_page']['entity'] ) ) {
+			return $payload['payment_page']['entity'];
 		}
 
 		if ( isset( $payload['payment_link'] ) && is_array( $payload['payment_link'] ) ) {
 			return $payload['payment_link'];
 		}
 
-		if ( isset( $payload['id'] ) && is_scalar( $payload['id'] ) && 0 === strpos( (string) $payload['id'], 'plink_' ) ) {
+		if ( isset( $payload['payment_page'] ) && is_array( $payload['payment_page'] ) ) {
+			return $payload['payment_page'];
+		}
+
+		if ( isset( $payload['id'] ) && is_scalar( $payload['id'] ) && ( 0 === strpos( (string) $payload['id'], 'plink_' ) || 0 === strpos( (string) $payload['id'], 'pl_' ) ) ) {
 			return $payload;
 		}
 

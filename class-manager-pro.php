@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Class Manager Pro
  * Description: Advanced Class, Batch, Student and Payment Management System with Tutor LMS and Razorpay Integration
- * Version: 4.2.6
+ * Version: 4.2.7
  * Author: Swaraj Fugare
  * Author URI: https://portfolio.matoshreecollection.in
  * Text Domain: class-manager-pro
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CMP_VERSION', '4.2.6' );
+define( 'CMP_VERSION', '4.2.7' );
 define( 'CMP_PLUGIN_FILE', __FILE__ );
 define( 'CMP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CMP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -45,14 +45,16 @@ function cmp_should_load_admin_files() {
 		return false;
 	}
 
-	$action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
-	if ( '' !== $action ) {
-		return 0 === strpos( $action, 'cmp_' );
-	}
-
 	if ( isset( $_GET['page'] ) ) {
 		$page = sanitize_key( wp_unslash( $_GET['page'] ) );
-		return 0 === strpos( $page, 'cmp-' ) || 0 === strpos( $page, 'cmp_' ) || 'class-manager-pro' === $page;
+		if ( 0 === strpos( $page, 'cmp-' ) || 0 === strpos( $page, 'cmp_' ) || 'class-manager-pro' === $page ) {
+			return true;
+		}
+	}
+
+	$action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
+	if ( '' !== $action && 0 === strpos( $action, 'cmp_' ) ) {
+		return true;
 	}
 
 	return false;

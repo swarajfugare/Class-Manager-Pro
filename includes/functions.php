@@ -14646,13 +14646,14 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			}
 
-			$verified_captured     = array();
-			$unidentified_captured = array();
-			$matched_captured      = array();
-			$matched_failed        = array();
-			$skip                  = 0;
-			$max_pages             = 5;
-			$page_num              = 0;
+			$verified_captured       = array();
+			$unidentified_captured   = array();
+			$matched_captured        = array();
+			$matched_failed          = array();
+			$skip                    = 0;
+			$max_pages               = 10;
+			$page_num                = 0;
+			$payments_scan_truncated = false;
 
 			do {
 				$pay_params = array(
@@ -14762,6 +14763,9 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 
 				$skip += count( $p_items );
 				++$page_num;
+				if ( $page_num >= $max_pages ) {
+					$payments_scan_truncated = true;
+				}
 			} while ( $page_num < $max_pages );
 
 			// Disambiguate unidentified payments via Orders API (individual lookup for <= 10 orders, bulk /orders pages when > 10).
@@ -15008,9 +15012,68 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			}
 
-			// Enforce strict Page ID ownership: NEVER accept unlabelled same-amount payments when multiple pages share this fee or counts exceed quantity_sold.
+			// Exclude unlabelled payments already owned in WP by another configured batch whose page started after this page.
+			if ( ! empty( $unidentified_captured ) && isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'get_results' ) && method_exists( $wpdb, 'prepare' ) ) {
+				$db_owned_rows = $wpdb->get_results(
+					$wpdb->prepare(
+						'SELECT p.transaction_id, b.razorpay_page_id, b.razorpay_link
+						FROM ' . cmp_table( 'payments' ) . ' p
+						INNER JOIN ' . cmp_table( 'batches' ) . ' b ON b.id = p.batch_id
+						WHERE p.is_deleted = 0
+						  AND p.transaction_id <> ""
+						  AND ( ( b.razorpay_page_id IS NOT NULL AND b.razorpay_page_id <> "" ) OR ( b.razorpay_link IS NOT NULL AND b.razorpay_link <> "" ) )
+						  AND b.razorpay_page_id <> %s',
+						$clean_id
+					)
+				);
+				$claimed_by_newer = array();
+				if ( ! empty( $db_owned_rows ) ) {
+					$page_ts_cache = array();
+					foreach ( $db_owned_rows as $db_row ) {
+						if ( empty( $db_row->transaction_id ) ) {
+							continue;
+						}
+						$other_ref = ! empty( $db_row->razorpay_page_id ) ? trim( (string) $db_row->razorpay_page_id ) : trim( (string) ( $db_row->razorpay_link ?? '' ) );
+						if ( '' === $other_ref ) {
+							continue;
+						}
+						$other_norm = cmp_normalize_razorpay_page_reference( $other_ref );
+						$other_id   = ! empty( $other_norm['payment_page_id'] ) ? $other_norm['payment_page_id'] : $other_ref;
+						if ( '' === $other_id || 0 === strcasecmp( $other_id, $clean_id ) ) {
+							continue;
+						}
+						if ( ! isset( $page_ts_cache[ $other_id ] ) ) {
+							$o_det                      = cmp_get_cached_razorpay_page_details( $other_id );
+							$page_ts_cache[ $other_id ] = ! empty( $o_det['created_at'] ) ? (int) $o_det['created_at'] : 0;
+						}
+						if ( $page_ts_cache[ $other_id ] > $created_at && $created_at > 0 ) {
+							$claimed_by_newer[ sanitize_text_field( (string) $db_row->transaction_id ) ] = $page_ts_cache[ $other_id ];
+						}
+					}
+				}
+				if ( ! empty( $claimed_by_newer ) ) {
+					$unidentified_captured = array_values(
+						array_filter(
+							$unidentified_captured,
+							static function ( $item ) use ( $claimed_by_newer ) {
+								$pid = isset( $item['id'] ) ? sanitize_text_field( (string) $item['id'] ) : '';
+								if ( '' !== $pid && isset( $claimed_by_newer[ $pid ] ) ) {
+									$item_ts = isset( $item['created_at'] ) ? (int) $item['created_at'] : 0;
+									if ( 0 === $item_ts || $item_ts >= ( $claimed_by_newer[ $pid ] - 120 ) ) {
+										return false;
+									}
+								}
+								return true;
+							}
+						)
+					);
+				}
+			}
+
+			// Enforce strict Page ID ownership, while allowing exact window pigeonhole proof when total candidates since creation fit inside quantity_sold.
 			$total_candidate_count = count( $verified_captured ) + count( $unidentified_captured );
-			if ( $has_same_amount_other_pages || ( $qty_sold > 0 && $total_candidate_count > $qty_sold ) ) {
+			$exact_window_proof    = ( ! $payments_scan_truncated && $qty_sold > 0 && $total_candidate_count > 0 && $total_candidate_count <= $qty_sold );
+			if ( ( $has_same_amount_other_pages && ! $exact_window_proof ) || ( $qty_sold > 0 && $total_candidate_count > $qty_sold ) ) {
 				$matched_captured = $verified_captured;
 				if ( empty( $matched_captured ) && ! empty( $unidentified_captured ) ) {
 					$strict_notice = sprintf(
@@ -15023,6 +15086,14 @@ function cmp_get_razorpay_page_payment_import_metadata( $page_id, $page_name = '
 				}
 			} else {
 				$matched_captured = array_merge( $verified_captured, $unidentified_captured );
+				if ( $exact_window_proof ) {
+					foreach ( $matched_captured as &$mc_item ) {
+						if ( empty( $mc_item['_cmp_verified_page_id'] ) ) {
+							$mc_item['_cmp_verified_page_id'] = $clean_id;
+						}
+					}
+					unset( $mc_item );
+				}
 			}
 
 			foreach ( $matched_captured as $c_pay ) {

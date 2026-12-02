@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.4.0 - Production Launch Release: True Lazy-Loading, Strict Razorpay Routing & Zero-Timeout Imports
+
+- **Site-Wide Lightweight Architecture**:
+  - Added full on-demand module loading (`cmp_should_load_core_files`, `cmp_load_scoped_admin_files`, `cmp_is_cmp_rest_request`, `cmp_is_public_batch_request`) so frontend pages, Tutor LMS courses, shop pages, Gutenberg REST requests, Heartbeat AJAX, and unrelated wp-admin screens bypass parsing unused core/admin PHP modules (~920 KB core + ~380 KB admin).
+  - Moved `cmp_maybe_upgrade()` into bootstrap with a 120s mutex lock and one-time historical backfill flag so `includes/db.php` never loads on routine requests and updates never trigger concurrent 503 stampedes.
+  - Optimized admin lists (`admin/batches.php`, `admin/payments.php`, `admin/analytics.php`), table checks (`cmp_table_exists`), teacher menu detection (`cmp_fast_teacher_has_batches`), and `init` cron throttles.
+- **Razorpay Real-Time Webhooks & Strict Batch Routing**:
+  - Webhook-only real-time sync (`payment.captured`, `order.paid`, `payment_page.paid`, failed attempts to Leads) with automatic transient retry and IPv4 connection tuning.
+  - Strictly enforces Payment Page ID matching across pages sharing the same fee (including custom slugs, bulk `/orders` & `/invoices` lookup, non-overflowing DB batch subtraction, pre-overlap registration windows, and automated reclaim across batches without stealing from newer batches).
+  - Chunked AJAX Razorpay import (`> 15` payments in 12-payment steps) and bulk realignment eliminating server timeout / `Request failed.` errors.
+
 ## 3.6.2 - Deep Server Load Reduction, Anti-Spam Elimination & Direct WhatsApp Student Dispatch
 
 - **Server Load & Database Write Reductions**:

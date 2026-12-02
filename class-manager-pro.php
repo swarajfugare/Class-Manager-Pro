@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Class Manager Pro
  * Description: Advanced Class, Batch, Student and Payment Management System with Tutor LMS and Razorpay Integration
- * Version: 4.2.5
+ * Version: 4.2.6
  * Author: Swaraj Fugare
  * Author URI: https://portfolio.matoshreecollection.in
  * Text Domain: class-manager-pro
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CMP_VERSION', '4.2.5' );
+define( 'CMP_VERSION', '4.2.6' );
 define( 'CMP_PLUGIN_FILE', __FILE__ );
 define( 'CMP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CMP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -28,7 +28,37 @@ require_once CMP_PLUGIN_DIR . 'includes/public.php';
 require_once CMP_PLUGIN_DIR . 'includes/smartcertify-integration.php';
 require_once CMP_PLUGIN_DIR . 'includes/whatsapp.php';
 
-if ( is_admin() || ( defined( 'DOING_CRON' ) && DOING_CRON ) || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+/**
+ * Returns whether the current request needs the admin screen modules loaded.
+ *
+ * Avoids parsing ~380 KB of wp-admin page code on unrelated admin screens,
+ * WordPress Heartbeat calls, and third-party AJAX requests.
+ *
+ * @return bool
+ */
+function cmp_should_load_admin_files() {
+	if ( ( defined( 'DOING_CRON' ) && DOING_CRON ) || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+		return true;
+	}
+
+	if ( ! is_admin() ) {
+		return false;
+	}
+
+	$action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
+	if ( '' !== $action ) {
+		return 0 === strpos( $action, 'cmp_' );
+	}
+
+	if ( isset( $_GET['page'] ) ) {
+		$page = sanitize_key( wp_unslash( $_GET['page'] ) );
+		return 0 === strpos( $page, 'cmp-' ) || 0 === strpos( $page, 'cmp_' ) || 'class-manager-pro' === $page;
+	}
+
+	return false;
+}
+
+if ( cmp_should_load_admin_files() ) {
 	require_once CMP_PLUGIN_DIR . 'admin/dashboard.php';
 	require_once CMP_PLUGIN_DIR . 'admin/all-data.php';
 	require_once CMP_PLUGIN_DIR . 'admin/classes.php';

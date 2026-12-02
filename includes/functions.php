@@ -2014,6 +2014,7 @@ function cmp_get_user_edit_link( $user_id ) {
  */
 function cmp_current_user_has_teacher_batches() {
 	global $wpdb;
+	static $request_cache = array();
 
 	$user_id = get_current_user_id();
 
@@ -2021,12 +2022,30 @@ function cmp_current_user_has_teacher_batches() {
 		return false;
 	}
 
-	return (bool) $wpdb->get_var(
+	if ( isset( $request_cache[ $user_id ] ) ) {
+		return $request_cache[ $user_id ];
+	}
+
+	$epoch         = (string) get_option( 'cmp_cache_epoch', '1' );
+	$transient_key = 'cmp_tb_' . $user_id . '_' . $epoch;
+	$cached        = get_transient( $transient_key );
+
+	if ( false !== $cached ) {
+		$request_cache[ $user_id ] = (bool) $cached;
+		return $request_cache[ $user_id ];
+	}
+
+	$has_batches = (bool) $wpdb->get_var(
 		$wpdb->prepare(
-			'SELECT COUNT(*) FROM ' . cmp_table( 'batches' ) . ' WHERE teacher_user_id = %d',
+			'SELECT 1 FROM ' . cmp_table( 'batches' ) . ' WHERE teacher_user_id = %d LIMIT 1',
 			$user_id
 		)
 	);
+
+	set_transient( $transient_key, $has_batches ? '1' : '0', 10 * MINUTE_IN_SECONDS );
+	$request_cache[ $user_id ] = $has_batches;
+
+	return $has_batches;
 }
 
 /**
@@ -2822,6 +2841,7 @@ function cmp_update_class( $id, $data ) {
  */
 function cmp_table_exists( $table_name ) {
 	global $wpdb;
+	static $exists_cache = array();
 
 	$table_name = sanitize_text_field( $table_name );
 
@@ -2829,9 +2849,14 @@ function cmp_table_exists( $table_name ) {
 		return false;
 	}
 
-	$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+	if ( isset( $exists_cache[ $table_name ] ) ) {
+		return $exists_cache[ $table_name ];
+	}
 
-	return is_string( $found ) && $found === $table_name;
+	$found                       = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table_name ) );
+	$exists_cache[ $table_name ] = is_string( $found ) && $found === $table_name;
+
+	return $exists_cache[ $table_name ];
 }
 
 /**
@@ -4644,12 +4669,15 @@ function cmp_flush_dashboard_cache() {
 	}
 	delete_transient( 'cmp_analytics_report_v33' );
 	wp_cache_delete( 'cmp_analytics_report_v33', 'class-manager-pro' );
+	delete_transient( 'cmp_analytics_extra_v1' );
+	wp_cache_delete( 'cmp_analytics_extra_v1', 'class-manager-pro' );
 	delete_transient( 'cmp_student_overview_metrics' );
 	wp_cache_delete( 'cmp_student_overview_metrics', 'class-manager-pro' );
 	delete_transient( 'cmp_batches_with_metrics' );
 	wp_cache_delete( 'cmp_batches_with_metrics', 'class-manager-pro' );
 	delete_transient( 'cmp_batch_overview_metrics' );
 	wp_cache_delete( 'cmp_batch_overview_metrics', 'class-manager-pro' );
+	update_option( 'cmp_cache_epoch', (string) time(), true );
 }
 
 /**
@@ -6150,6 +6178,67 @@ function cmp_get_students( $args = array() ) {
 	}
 
 	return $params ? $wpdb->get_results( $wpdb->prepare( $sql, $params ) ) : $wpdb->get_results( $sql );
+}
+
+/**
+ * Fetches lightweight student options for payment dropdowns without loading full student records.
+ *
+ * @param int $selected_student_id Optional selected student ID to always include.
+ * @param int $limit Maximum rows to load.
+ * @return array
+ */
+function cmp_get_students_for_payment_select( $selected_student_id = 0, $limit = 1000 ) {
+	global $wpdb;
+
+	$selected_student_id = absint( $selected_student_id );
+	$limit               = max( 50, absint( $limit ) );
+	$students_table      = cmp_table( 'students' );
+	$classes_table       = cmp_table( 'classes' );
+	$batches_table       = cmp_table( 'batches' );
+
+	$sql = $wpdb->prepare(
+		"SELECT s.id, s.unique_id, s.name, s.class_id, s.batch_id, s.status, s.total_fee, s.paid_fee, c.name AS class_name, b.batch_name
+		FROM {$students_table} s
+		LEFT JOIN {$classes_table} c ON c.id = s.class_id
+		LEFT JOIN {$batches_table} b ON b.id = s.batch_id
+		ORDER BY (CASE WHEN s.total_fee > s.paid_fee THEN 0 ELSE 1 END) ASC, s.id DESC
+		LIMIT %d",
+		$limit
+	);
+
+	$rows = $wpdb->get_results( $sql );
+	if ( ! is_array( $rows ) ) {
+		$rows = array();
+	}
+
+	if ( $selected_student_id > 0 ) {
+		$found = false;
+		foreach ( $rows as $row ) {
+			if ( (int) $row->id === $selected_student_id ) {
+				$found = true;
+				break;
+			}
+		}
+
+		if ( ! $found ) {
+			$selected_row = $wpdb->get_row(
+				$wpdb->prepare(
+					"SELECT s.id, s.unique_id, s.name, s.class_id, s.batch_id, s.status, s.total_fee, s.paid_fee, c.name AS class_name, b.batch_name
+					FROM {$students_table} s
+					LEFT JOIN {$classes_table} c ON c.id = s.class_id
+					LEFT JOIN {$batches_table} b ON b.id = s.batch_id
+					WHERE s.id = %d
+					LIMIT 1",
+					$selected_student_id
+				)
+			);
+			if ( $selected_row ) {
+				array_unshift( $rows, $selected_row );
+			}
+		}
+	}
+
+	return $rows;
 }
 
 /**
@@ -8129,7 +8218,7 @@ function cmp_get_dashboard_snapshot( $range = 'month' ) {
 				),
 			);
 		},
-		60
+		300
 	);
 }
 
@@ -11290,13 +11379,15 @@ function cmp_clear_scheduled_hook( $hook ) {
  * Schedules the daily reminder job.
  */
 function cmp_schedule_daily_fee_reminders() {
-	if ( ! is_admin() && ! wp_doing_cron() ) {
+	if ( ( ! is_admin() && ! wp_doing_cron() ) || get_transient( 'cmp_fee_reminder_cron_checked' ) ) {
 		return;
 	}
 
 	if ( ! wp_next_scheduled( 'cmp_daily_fee_reminders' ) ) {
 		wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'cmp_daily_fee_reminders' );
 	}
+
+	set_transient( 'cmp_fee_reminder_cron_checked', 1, HOUR_IN_SECONDS );
 }
 
 /**
@@ -11315,12 +11406,14 @@ function cmp_clear_scheduled_fee_reminders() {
 function cmp_disable_razorpay_payment_sync_automation() {
 	static $disabled = false;
 
-	if ( $disabled ) {
+	if ( $disabled || ( ! is_admin() && ! wp_doing_cron() ) || get_transient( 'cmp_rzp_legacy_cron_disabled' ) ) {
+		$disabled = true;
 		return;
 	}
 
 	// Exit early if already disabled and no scheduled hook remains
 	if ( '0' === get_option( 'cmp_automation_sync_enabled' ) && ! wp_next_scheduled( 'cmp_razorpay_payment_sync' ) ) {
+		set_transient( 'cmp_rzp_legacy_cron_disabled', 1, 6 * HOUR_IN_SECONDS );
 		$disabled = true;
 		return;
 	}
@@ -11329,6 +11422,7 @@ function cmp_disable_razorpay_payment_sync_automation() {
 
 	update_option( 'cmp_automation_sync_enabled', '0' );
 	cmp_clear_scheduled_hook( 'cmp_razorpay_payment_sync' );
+	set_transient( 'cmp_rzp_legacy_cron_disabled', 1, 6 * HOUR_IN_SECONDS );
 }
 
 /**
@@ -11339,7 +11433,8 @@ function cmp_disable_razorpay_payment_sync_automation() {
 function cmp_disable_auto_payment_pages_sync() {
 	static $cleared = false;
 
-	if ( $cleared ) {
+	if ( $cleared || ( ! is_admin() && ! wp_doing_cron() ) || get_transient( 'cmp_rzp_pages_cron_disabled' ) ) {
+		$cleared = true;
 		return;
 	}
 
@@ -11348,6 +11443,8 @@ function cmp_disable_auto_payment_pages_sync() {
 	if ( wp_next_scheduled( 'cmp_auto_sync_payment_pages_cron' ) ) {
 		cmp_clear_scheduled_hook( 'cmp_auto_sync_payment_pages_cron' );
 	}
+
+	set_transient( 'cmp_rzp_pages_cron_disabled', 1, 6 * HOUR_IN_SECONDS );
 }
 
 /**
@@ -19643,13 +19740,15 @@ function cmp_handle_send_fee_reminders() {
  * Schedules the daily institute admission digest report.
  */
 function cmp_schedule_daily_institute_digest() {
-	if ( ! is_admin() && ! wp_doing_cron() ) {
+	if ( ( ! is_admin() && ! wp_doing_cron() ) || get_transient( 'cmp_digest_cron_checked' ) ) {
 		return;
 	}
 
 	if ( ! wp_next_scheduled( 'cmp_daily_institute_digest_cron' ) ) {
 		wp_schedule_event( time() + HOUR_IN_SECONDS * 2, 'daily', 'cmp_daily_institute_digest_cron' );
 	}
+
+	set_transient( 'cmp_digest_cron_checked', 1, HOUR_IN_SECONDS );
 }
 
 /**

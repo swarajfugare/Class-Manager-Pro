@@ -18,9 +18,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 function cmp_render_payment_form( $selected_student_id = 0, $payment = null ) {
 	$payment    = is_object( $payment ) ? $payment : null;
 	$is_edit    = $payment && ! empty( $payment->id );
-	$students   = $is_edit ? array() : cmp_get_students();
-	$now        = current_time( 'timestamp' );
 	$student_id = $is_edit ? (int) $payment->student_id : absint( $selected_student_id );
+	$students   = $is_edit ? array() : cmp_get_students_for_payment_select( $student_id );
+	$now        = current_time( 'timestamp' );
 
 	$default_amount = '';
 	if ( $is_edit ) {

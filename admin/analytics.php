@@ -16,15 +16,32 @@ function cmp_render_analytics_page() {
 	cmp_require_manage_options();
 
 	$report             = cmp_get_analytics_report_payload();
-	$finance            = cmp_get_finance_summary();
-	$dashboard_metrics  = cmp_get_dashboard_metrics( 'month' );
-	$batch_finance      = cmp_get_batches_with_metrics();
+	$extra              = cmp_get_cached_report_payload(
+		'cmp_analytics_extra_v1',
+		static function () {
+			return array(
+				'finance'             => cmp_get_finance_summary(),
+				'dashboard_metrics'   => cmp_get_dashboard_metrics( 'month' ),
+				'batch_finance'       => cmp_get_batches_with_metrics(),
+				'pending_students'    => cmp_get_students_with_pending_fees( 12 ),
+				'class_attendance'    => cmp_get_attendance_class_report(),
+				'batch_attendance'    => cmp_get_attendance_batch_report(),
+				'student_attendance'  => cmp_get_attendance_student_report(),
+				'class_revenue'       => cmp_get_class_revenue(),
+				'course_demand_map'   => cmp_get_course_demand_heatmap( 10 ),
+			);
+		},
+		300
+	);
+	$finance            = isset( $extra['finance'] ) ? $extra['finance'] : cmp_get_finance_summary();
+	$dashboard_metrics  = isset( $extra['dashboard_metrics'] ) ? $extra['dashboard_metrics'] : cmp_get_dashboard_metrics( 'month' );
+	$batch_finance      = isset( $extra['batch_finance'] ) ? $extra['batch_finance'] : cmp_get_batches_with_metrics();
 	$batch_occupancy    = isset( $report['tables']['batch_occupancy'] ) ? $report['tables']['batch_occupancy'] : array();
 	$teacher_rows       = isset( $report['tables']['teacher_performance'] ) ? $report['tables']['teacher_performance'] : cmp_get_teacher_report_rows( 12 );
-	$pending_students   = cmp_get_students_with_pending_fees( 12 );
-	$class_attendance   = cmp_get_attendance_class_report();
-	$batch_attendance   = cmp_get_attendance_batch_report();
-	$student_attendance = cmp_get_attendance_student_report();
+	$pending_students   = isset( $extra['pending_students'] ) ? $extra['pending_students'] : cmp_get_students_with_pending_fees( 12 );
+	$class_attendance   = isset( $extra['class_attendance'] ) ? $extra['class_attendance'] : cmp_get_attendance_class_report();
+	$batch_attendance   = isset( $extra['batch_attendance'] ) ? $extra['batch_attendance'] : cmp_get_attendance_batch_report();
+	$student_attendance = isset( $extra['student_attendance'] ) ? $extra['student_attendance'] : cmp_get_attendance_student_report();
 	$top_course_rows    = isset( $report['tables']['top_courses'] ) ? $report['tables']['top_courses'] : cmp_get_top_course_rows( 10 );
 	$top_city_rows      = isset( $report['tables']['top_cities'] ) ? $report['tables']['top_cities'] : cmp_get_top_city_rows( 10 );
 	$lead_source_rows   = isset( $report['tables']['lead_sources'] ) ? $report['tables']['lead_sources'] : cmp_get_lead_source_report_rows();
@@ -33,8 +50,8 @@ function cmp_render_analytics_page() {
 	$monthly_comp       = isset( $report['metrics']['monthly_comparison'] ) ? $report['metrics']['monthly_comparison'] : cmp_get_monthly_comparison_summary();
 	$yearly_comp        = isset( $report['metrics']['yearly_comparison'] ) ? $report['metrics']['yearly_comparison'] : cmp_get_yearly_comparison_summary();
 	$chart_data         = isset( $report['charts'] ) ? $report['charts'] : array();
-	$chart_data['classRevenue']        = cmp_get_class_revenue();
-	$chart_data['courseDemandHeatmap'] = cmp_get_course_demand_heatmap( 10 );
+	$chart_data['classRevenue']        = isset( $extra['class_revenue'] ) ? $extra['class_revenue'] : cmp_get_class_revenue();
+	$chart_data['courseDemandHeatmap'] = isset( $extra['course_demand_map'] ) ? $extra['course_demand_map'] : cmp_get_course_demand_heatmap( 10 );
 	$chart_data['batchOccupancy']      = array(
 		'labels' => array_map(
 			static function ( $row ) {

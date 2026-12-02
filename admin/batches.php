@@ -1508,8 +1508,6 @@ function cmp_render_batches_page() {
 	$batch       = $id ? cmp_get_batch( $id ) : null;
 	$edit_batch  = ( 'edit' === $action && $batch ) ? $batch : null;
 	$view_batch  = ( 'view' === $action && $batch ) ? $batch : null;
-	$metrics     = cmp_get_batch_overview_metrics();
-	$batch_rows  = cmp_get_batches_with_metrics();
 	$list_url    = cmp_admin_url( 'cmp-batches' );
 	$import_url  = cmp_admin_url( 'cmp-razorpay-import' );
 	$add_url     = cmp_admin_url( 'cmp-batches', array( 'action' => 'add' ) );
@@ -1554,6 +1552,9 @@ function cmp_render_batches_page() {
 			<?php
 			return;
 		endif;
+
+		$metrics    = cmp_get_batch_overview_metrics();
+		$batch_rows = cmp_get_batches_with_metrics();
 		?>
 
 		<div class="cmp-cards cmp-cards-4">

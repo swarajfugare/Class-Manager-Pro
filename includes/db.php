@@ -381,28 +381,30 @@ function cmp_install() {
 	set_transient( 'cmp_schema_verified_' . CMP_VERSION, 1, 12 * HOUR_IN_SECONDS );
 }
 
-/**
- * Runs database upgrades on plugin updates with a mutex lock to prevent concurrent 503 stampedes.
- */
-function cmp_maybe_upgrade() {
-	$installed_version = (string) get_option( 'cmp_db_version', '' );
+if ( ! function_exists( 'cmp_maybe_upgrade' ) ) {
+	/**
+	 * Runs database upgrades on plugin updates with a mutex lock to prevent concurrent 503 stampedes.
+	 */
+	function cmp_maybe_upgrade() {
+		$installed_version = (string) get_option( 'cmp_db_version', '' );
 
-	// Schema for this exact CMP_VERSION has already been verified and installed.
-	if ( CMP_VERSION === $installed_version ) {
-		return;
-	}
+		// Schema for this exact CMP_VERSION has already been verified and installed.
+		if ( CMP_VERSION === $installed_version ) {
+			return;
+		}
 
-	$lock_key = 'cmp_upgrade_lock_' . CMP_VERSION;
-	if ( get_transient( $lock_key ) ) {
-		return;
-	}
+		$lock_key = 'cmp_upgrade_lock_' . CMP_VERSION;
+		if ( get_transient( $lock_key ) ) {
+			return;
+		}
 
-	set_transient( $lock_key, 1, 120 );
+		set_transient( $lock_key, 1, 120 );
 
-	try {
-		cmp_install();
-	} finally {
-		delete_transient( $lock_key );
+		try {
+			cmp_install();
+		} finally {
+			delete_transient( $lock_key );
+		}
 	}
 }
 

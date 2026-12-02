@@ -442,13 +442,13 @@ function cmp_render_batch_students_tab( $batch ) {
 					<?php if ( empty( $students ) ) : ?>
 						<tr><td colspan="7"><?php esc_html_e( 'No students enrolled in this batch yet.', 'class-manager-pro' ); ?></td></tr>
 					<?php else : ?>
+						<?php $effective_b_fee = cmp_get_batch_effective_fee( $batch ); ?>
 						<?php foreach ( $students as $student ) : ?>
 							<?php
 							$view_url     = cmp_admin_url( 'cmp-students', array( 'action' => 'view', 'id' => (int) $student->id ) );
 							$pay_url      = cmp_admin_url( 'cmp-payments', array( 'student_id' => (int) $student->id, 'batch_id' => (int) $batch->id ) ) . '#cmp-add-payment';
 							$clean_phone  = preg_replace( '/\D+/', '', (string) $student->phone );
 							$wa_url       = ! empty( $clean_phone ) ? 'https://wa.me/' . ( strlen( $clean_phone ) === 10 ? '91' . $clean_phone : $clean_phone ) : '';
-							$effective_b_fee = cmp_get_batch_effective_fee( $batch );
 							$student_target  = ( $effective_b_fee > 0 && (float) $student->total_fee > $effective_b_fee && (float) $student->paid_fee <= $effective_b_fee ) ? $effective_b_fee : (float) $student->total_fee;
 							$pending_fee     = max( 0, $student_target - (float) $student->paid_fee );
 							?>

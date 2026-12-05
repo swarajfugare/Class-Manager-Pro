@@ -195,6 +195,13 @@ function cmp_render_batch_import_tools( $batch, $return_page = 'cmp-batches', $r
 			'razorpay_page_id' => $batch->razorpay_page_id,
 		)
 	);
+	$csv_import_url = cmp_admin_url(
+		'cmp-razorpay-import',
+		array(
+			'class_id' => (int) $batch->class_id,
+			'batch_id' => (int) $batch->id,
+		)
+	);
 	?>
 	<section class="cmp-panel">
 		<div class="cmp-panel-header">
@@ -220,7 +227,7 @@ function cmp_render_batch_import_tools( $batch, $return_page = 'cmp-batches', $r
 					<?php submit_button( __( 'Import Students from Razorpay', 'class-manager-pro' ), 'primary', 'submit', false ); ?>
 				</form>
 				<a class="button" href="<?php echo esc_url( $import_workspace_url ); ?>"><?php esc_html_e( 'Preview Payments', 'class-manager-pro' ); ?></a>
-				<a class="button" href="<?php echo esc_url( $import_workspace_url . '#cmp-student-file-import' ); ?>"><?php esc_html_e( 'Import CSV / Excel', 'class-manager-pro' ); ?></a>
+				<a class="button" href="<?php echo esc_url( $csv_import_url . '#cmp-student-file-import' ); ?>"><?php esc_html_e( 'Import CSV / Excel', 'class-manager-pro' ); ?></a>
 			</div>
 			<p class="cmp-muted" id="cmp-batch-import-feedback-<?php echo esc_attr( (int) $batch->id ); ?>"><?php esc_html_e( 'Click "Import Students from Razorpay" to directly sync payments for this batch without leaving this page.', 'class-manager-pro' ); ?></p>
 		<?php endif; ?>

@@ -2138,6 +2138,49 @@
 			$('.cmp-profile-nav-tab[data-cmp-tab="' + initialProfileTab + '"]').trigger('click');
 		}
 
+		function loadRazorpayPreview($container, forceRefresh) {
+			if (!$container.length || typeof CMPAdmin === 'undefined' || !CMPAdmin.ajaxUrl) {
+				return;
+			}
+			var pageId = String($container.attr('data-cmp-page-id') || '');
+			var batchId = String($container.attr('data-cmp-batch-id') || '0');
+			if (!pageId) {
+				return;
+			}
+			if (forceRefresh) {
+				$container.find('.cmp-refresh-preview-btn').prop('disabled', true).text('Refreshing...');
+			}
+			$.post(CMPAdmin.ajaxUrl, {
+				action: 'cmp_fetch_razorpay_preview',
+				nonce: CMPAdmin.nonce || '',
+				razorpay_page_id: pageId,
+				batch_id: batchId,
+				force_refresh: forceRefresh ? '1' : '0'
+			}).done(function (response) {
+				if (response && response.success && response.data && response.data.html) {
+					$container.html(response.data.html);
+					return;
+				}
+				var errMsg = (response && response.data && response.data.message) ? response.data.message : 'Unable to load Razorpay preview right now.';
+				$container.html('<section class="cmp-panel"><div class="cmp-callout cmp-callout-warning"><p>' + errMsg + '</p><p><button type="button" class="button" data-cmp-refresh-preview="1">Retry Preview</button></p></div></section>');
+			}).fail(function () {
+				$container.html('<section class="cmp-panel"><div class="cmp-callout cmp-callout-warning"><p>Preview request timed out or could not reach Razorpay. You can still click Import Students below or retry.</p><p><button type="button" class="button" data-cmp-refresh-preview="1">Retry Preview</button></p></div></section>');
+			});
+		}
+
+		var $asyncPreviewBox = $('#cmp-razorpay-preview-container[data-cmp-async-preview="1"]');
+		if ($asyncPreviewBox.length) {
+			loadRazorpayPreview($asyncPreviewBox, false);
+		}
+
+		$(document).on('click', '[data-cmp-refresh-preview]', function (e) {
+			e.preventDefault();
+			var $box = $('#cmp-razorpay-preview-container');
+			if ($box.length) {
+				loadRazorpayPreview($box, true);
+			}
+		});
+
 		renderCharts();
 	});
 })(jQuery);

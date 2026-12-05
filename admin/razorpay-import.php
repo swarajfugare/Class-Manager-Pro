@@ -10,6 +10,92 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
+ * Renders the Razorpay Payment Page preview panel body cleanly for both initial cache hits and async AJAX responses.
+ *
+ * @param string         $page_id Payment Page reference.
+ * @param array|WP_Error $page_preview Preview payload or error.
+ */
+function cmp_render_razorpay_preview_markup( $page_id, $page_preview ) {
+	if ( is_wp_error( $page_preview ) ) :
+		?>
+		<section class="cmp-panel">
+			<div class="cmp-callout cmp-callout-warning">
+				<p><?php echo esc_html( $page_preview->get_error_message() ); ?></p>
+			</div>
+		</section>
+		<?php
+		return;
+	endif;
+	?>
+	<section class="cmp-panel">
+		<div class="cmp-panel-header">
+			<div>
+				<h2><?php echo esc_html( ! empty( $page_preview['page_name'] ) ? $page_preview['page_name'] : $page_preview['page_id'] ); ?></h2>
+				<p class="cmp-muted"><?php echo esc_html( sprintf( __( 'Razorpay page %1$s is %2$s and currently exposes %3$d captured payments.', 'class-manager-pro' ), $page_preview['page_id'], $page_preview['page_status'] ? strtoupper( $page_preview['page_status'] ) : __( 'UNKNOWN', 'class-manager-pro' ), (int) $page_preview['total_payments'] ) ); ?></p>
+			</div>
+			<div style="display:flex;align-items:center;gap:8px;">
+				<?php if ( '' !== ( $page_preview['page_status'] ?? '' ) ) : ?>
+					<span class="cmp-inline-badge cmp-inline-badge-success"><?php echo esc_html( strtoupper( $page_preview['page_status'] ) ); ?></span>
+				<?php endif; ?>
+				<button type="button" class="button button-secondary cmp-refresh-preview-btn" data-cmp-refresh-preview="1"><?php esc_html_e( 'Refresh Preview', 'class-manager-pro' ); ?></button>
+			</div>
+		</div>
+
+		<div class="cmp-callout cmp-callout-info">
+			<p><?php echo esc_html( sprintf( __( 'Preview mode fetched %1$d payment(s). The remaining %2$d payment(s) will be processed in background chunks if the page is large.', 'class-manager-pro' ), (int) $page_preview['preview_count'], max( 0, (int) $page_preview['total_payments'] - (int) $page_preview['preview_count'] ) ) ); ?></p>
+			<?php if ( ! empty( $page_preview['has_more'] ) ) : ?>
+				<p><?php esc_html_e( 'Large pages are imported in AJAX batches to avoid timeouts.', 'class-manager-pro' ); ?></p>
+			<?php endif; ?>
+		</div>
+
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="cmp-inline-form cmp-space-top" data-cmp-ajax-import="razorpay-connection" data-cmp-feedback="#cmp-razorpay-connection-feedback" data-cmp-busy-label="<?php esc_attr_e( 'Testing connection...', 'class-manager-pro' ); ?>">
+			<input type="hidden" name="action" value="cmp_test_razorpay_connection">
+			<input type="hidden" name="razorpay_page_id" value="<?php echo esc_attr( $page_id ); ?>">
+			<?php wp_nonce_field( 'cmp_test_razorpay_connection' ); ?>
+			<?php submit_button( __( 'Test Page Access', 'class-manager-pro' ), 'secondary', 'submit', false ); ?>
+		</form>
+		<p class="cmp-muted" id="cmp-razorpay-connection-feedback"><?php esc_html_e( 'The connection test will confirm authentication, page access, and API response speed.', 'class-manager-pro' ); ?></p>
+
+		<div class="cmp-table-scroll">
+			<table class="widefat striped">
+				<thead>
+					<tr>
+						<th><?php esc_html_e( 'Name', 'class-manager-pro' ); ?></th>
+						<th><?php esc_html_e( 'Phone', 'class-manager-pro' ); ?></th>
+						<th><?php esc_html_e( 'Email', 'class-manager-pro' ); ?></th>
+						<th><?php esc_html_e( 'Student Fee', 'class-manager-pro' ); ?></th>
+						<th><?php esc_html_e( 'Commission', 'class-manager-pro' ); ?></th>
+						<th><?php esc_html_e( 'Net Received', 'class-manager-pro' ); ?></th>
+						<th><?php esc_html_e( 'Payment ID', 'class-manager-pro' ); ?></th>
+						<th><?php esc_html_e( 'Date', 'class-manager-pro' ); ?></th>
+					</tr>
+				</thead>
+				<tbody>
+					<?php if ( empty( $page_preview['preview_payments'] ) ) : ?>
+						<tr><td colspan="8"><?php esc_html_e( 'No captured payments were found for this Razorpay reference.', 'class-manager-pro' ); ?></td></tr>
+					<?php else : ?>
+						<?php foreach ( $page_preview['preview_payments'] as $payment ) : ?>
+							<?php $preview = cmp_payment_student_preview( $payment ); ?>
+							<tr>
+								<td><?php echo esc_html( $preview['name'] ); ?></td>
+								<td><?php echo esc_html( $preview['phone'] ); ?></td>
+								<td><?php echo esc_html( $preview['email'] ); ?></td>
+								<td><?php echo esc_html( cmp_format_money( $preview['original_amount'] ) ); ?></td>
+								<td><?php echo esc_html( cmp_format_money( $preview['charge_amount'] ) ); ?></td>
+								<td><?php echo esc_html( cmp_format_money( $preview['final_amount'] ) ); ?></td>
+								<td><?php echo esc_html( $preview['id'] ); ?></td>
+								<td><?php echo esc_html( $preview['date'] ); ?></td>
+							</tr>
+						<?php endforeach; ?>
+					<?php endif; ?>
+				</tbody>
+			</table>
+		</div>
+	</section>
+	<?php
+}
+
+/**
  * Renders the Razorpay Payment Page import workspace.
  */
 function cmp_render_razorpay_import_page() {
@@ -50,14 +136,15 @@ function cmp_render_razorpay_import_page() {
 		$page_id = sanitize_text_field( $source_batch->razorpay_page_id );
 	}
 
-	$class_id       = absint( cmp_field( $_GET, 'class_id', $selected_batch ? (int) $selected_batch->class_id : ( $source_batch ? (int) $source_batch->class_id : 0 ) ) );
-	$batch_id       = $selected_batch ? (int) $selected_batch->id : absint( cmp_field( $_GET, 'batch_id', $source_batch ? (int) $source_batch->id : 0 ) );
-	$load_attempted = '' !== $manual_id || '' !== $selected_id || $source_batch_id > 0;
-	$page_preview   = array();
-	$page_logs      = array();
+	$class_id          = absint( cmp_field( $_GET, 'class_id', $selected_batch ? (int) $selected_batch->class_id : ( $source_batch ? (int) $source_batch->class_id : 0 ) ) );
+	$batch_id          = $selected_batch ? (int) $selected_batch->id : absint( cmp_field( $_GET, 'batch_id', $source_batch ? (int) $source_batch->id : 0 ) );
+	$load_attempted    = '' !== $manual_id || '' !== $selected_id || $source_batch_id > 0;
+	$preview_page_name = $selected_batch ? cmp_clean_title_text( $selected_batch->batch_name ) : ( $source_batch ? cmp_clean_title_text( $source_batch->batch_name ) : '' );
+	$page_preview      = false;
+	$page_logs         = array();
 
-	if ( '' !== $page_id ) {
-		$page_preview = cmp_get_razorpay_page_payment_preview( $page_id, $selected_batch ? cmp_clean_title_text( $selected_batch->batch_name ) : ( $source_batch ? cmp_clean_title_text( $source_batch->batch_name ) : '' ), 25 );
+	if ( '' !== $page_id && function_exists( 'cmp_get_cached_razorpay_page_payment_preview' ) ) {
+		$page_preview = cmp_get_cached_razorpay_page_payment_preview( $page_id, $preview_page_name );
 	}
 	?>
 	<div class="wrap cmp-wrap">
@@ -188,167 +275,118 @@ function cmp_render_razorpay_import_page() {
 			<?php endif; ?>
 
 			<?php if ( '' !== $page_id ) : ?>
-				<?php if ( is_wp_error( $page_preview ) ) : ?>
-					<section class="cmp-panel">
-						<div class="cmp-callout cmp-callout-warning">
-							<p><?php echo esc_html( $page_preview->get_error_message() ); ?></p>
-						</div>
-					</section>
-				<?php else : ?>
-					<section class="cmp-panel">
-						<div class="cmp-panel-header">
-							<div>
-								<h2><?php echo esc_html( $page_preview['page_name'] ? $page_preview['page_name'] : $page_preview['page_id'] ); ?></h2>
-								<p class="cmp-muted"><?php echo esc_html( sprintf( __( 'Razorpay page %1$s is %2$s and currently exposes %3$d captured payments.', 'class-manager-pro' ), $page_preview['page_id'], $page_preview['page_status'] ? strtoupper( $page_preview['page_status'] ) : __( 'UNKNOWN', 'class-manager-pro' ), (int) $page_preview['total_payments'] ) ); ?></p>
-							</div>
-							<?php if ( '' !== $page_preview['page_status'] ) : ?>
-								<span class="cmp-inline-badge cmp-inline-badge-success"><?php echo esc_html( strtoupper( $page_preview['page_status'] ) ); ?></span>
-							<?php endif; ?>
-						</div>
-
-						<div class="cmp-callout cmp-callout-info">
-							<p><?php echo esc_html( sprintf( __( 'Preview mode fetched %1$d payment(s). The remaining %2$d payment(s) will be processed in background chunks if the page is large.', 'class-manager-pro' ), (int) $page_preview['preview_count'], max( 0, (int) $page_preview['total_payments'] - (int) $page_preview['preview_count'] ) ) ); ?></p>
-							<?php if ( ! empty( $page_preview['has_more'] ) ) : ?>
-								<p><?php esc_html_e( 'Large pages are imported in AJAX batches to avoid timeouts.', 'class-manager-pro' ); ?></p>
-							<?php endif; ?>
-						</div>
-
-						<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="cmp-inline-form cmp-space-top" data-cmp-ajax-import="razorpay-connection" data-cmp-feedback="#cmp-razorpay-connection-feedback" data-cmp-busy-label="<?php esc_attr_e( 'Testing connection...', 'class-manager-pro' ); ?>">
-							<input type="hidden" name="action" value="cmp_test_razorpay_connection">
-							<input type="hidden" name="razorpay_page_id" value="<?php echo esc_attr( $page_id ); ?>">
-							<?php wp_nonce_field( 'cmp_test_razorpay_connection' ); ?>
-							<?php submit_button( __( 'Test Page Access', 'class-manager-pro' ), 'secondary', 'submit', false ); ?>
-						</form>
-						<p class="cmp-muted" id="cmp-razorpay-connection-feedback"><?php esc_html_e( 'The connection test will confirm authentication, page access, and API response speed.', 'class-manager-pro' ); ?></p>
-
-						<div class="cmp-table-scroll">
-							<table class="widefat striped">
-								<thead>
-									<tr>
-										<th><?php esc_html_e( 'Name', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Phone', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Email', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Student Fee', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Commission', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Net Received', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Payment ID', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Date', 'class-manager-pro' ); ?></th>
-									</tr>
-								</thead>
-								<tbody>
-									<?php if ( empty( $page_preview['preview_payments'] ) ) : ?>
-										<tr><td colspan="8"><?php esc_html_e( 'No captured payments were found for this Razorpay reference.', 'class-manager-pro' ); ?></td></tr>
-									<?php else : ?>
-										<?php foreach ( $page_preview['preview_payments'] as $payment ) : ?>
-											<?php $preview = cmp_payment_student_preview( $payment ); ?>
-											<tr>
-												<td><?php echo esc_html( $preview['name'] ); ?></td>
-												<td><?php echo esc_html( $preview['phone'] ); ?></td>
-												<td><?php echo esc_html( $preview['email'] ); ?></td>
-												<td><?php echo esc_html( cmp_format_money( $preview['original_amount'] ) ); ?></td>
-												<td><?php echo esc_html( cmp_format_money( $preview['charge_amount'] ) ); ?></td>
-												<td><?php echo esc_html( cmp_format_money( $preview['final_amount'] ) ); ?></td>
-												<td><?php echo esc_html( $preview['id'] ); ?></td>
-												<td><?php echo esc_html( $preview['date'] ); ?></td>
-											</tr>
-										<?php endforeach; ?>
-									<?php endif; ?>
-								</tbody>
-							</table>
-						</div>
-					</section>
-
-					<?php if ( ! empty( $page_preview['preview_payments'] ) ) : ?>
+				<div
+					id="cmp-razorpay-preview-container"
+					data-cmp-async-preview="<?php echo false === $page_preview ? '1' : '0'; ?>"
+					data-cmp-page-id="<?php echo esc_attr( $page_id ); ?>"
+					data-cmp-batch-id="<?php echo esc_attr( $batch_id ); ?>"
+				>
+					<?php if ( false !== $page_preview ) : ?>
+						<?php cmp_render_razorpay_preview_markup( $page_id, $page_preview ); ?>
+					<?php else : ?>
 						<section class="cmp-panel">
 							<div class="cmp-panel-header">
 								<div>
-									<h2><?php esc_html_e( 'Import Students', 'class-manager-pro' ); ?></h2>
-									<p class="cmp-muted"><?php esc_html_e( 'Every successful payment is matched to the selected batch. Existing students and existing payment IDs are not duplicated, and large imports continue in background chunks to keep the screen responsive.', 'class-manager-pro' ); ?></p>
+									<h2><?php echo esc_html( '' !== $preview_page_name ? $preview_page_name : $page_id ); ?></h2>
+									<p class="cmp-muted"><?php esc_html_e( 'Loading Razorpay captured payments preview in the background so this page opens without timeouts...', 'class-manager-pro' ); ?></p>
 								</div>
+								<button type="button" class="button button-secondary cmp-refresh-preview-btn" data-cmp-refresh-preview="1"><?php esc_html_e( 'Load Preview Now', 'class-manager-pro' ); ?></button>
 							</div>
-
-							<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="cmp-form" data-cmp-ajax-import="razorpay-page" data-cmp-feedback="#cmp-razorpay-page-import-feedback" data-cmp-busy-label="<?php esc_attr_e( 'Importing payments...', 'class-manager-pro' ); ?>">
-								<input type="hidden" name="action" value="cmp_import_razorpay_page_to_batch">
-								<input type="hidden" name="razorpay_page_id" value="<?php echo esc_attr( $page_id ); ?>">
-								<input type="hidden" name="return_page" value="<?php echo esc_attr( $selected_batch ? 'cmp-batches' : 'cmp-razorpay-import' ); ?>">
-								<?php if ( $selected_batch ) : ?>
-									<input type="hidden" name="return_action" value="view">
-								<?php endif; ?>
-								<?php wp_nonce_field( 'cmp_import_razorpay_page_to_batch' ); ?>
-
-								<table class="form-table" role="presentation">
-									<tr>
-										<th scope="row"><label for="cmp-import-class"><?php esc_html_e( 'Class', 'class-manager-pro' ); ?></label></th>
-										<td>
-											<select id="cmp-import-class" name="class_id" data-cmp-class-select required>
-												<option value="0"><?php esc_html_e( 'Choose class', 'class-manager-pro' ); ?></option>
-												<?php foreach ( $classes as $class ) : ?>
-													<option value="<?php echo esc_attr( (int) $class->id ); ?>" <?php selected( $class_id, (int) $class->id ); ?>><?php echo esc_html( $class->name ); ?></option>
-												<?php endforeach; ?>
-											</select>
-										</td>
-									</tr>
-									<tr>
-										<th scope="row"><label for="cmp-import-batch"><?php esc_html_e( 'Batch', 'class-manager-pro' ); ?></label></th>
-										<td>
-											<select id="cmp-import-batch" name="batch_id" data-cmp-batches required>
-												<option value="0"><?php esc_html_e( 'Choose batch', 'class-manager-pro' ); ?></option>
-												<?php foreach ( $batches as $batch ) : ?>
-													<option value="<?php echo esc_attr( (int) $batch->id ); ?>" data-class-id="<?php echo esc_attr( (int) $batch->class_id ); ?>" <?php selected( $batch_id, (int) $batch->id ); ?>><?php echo esc_html( $batch->batch_name ); ?></option>
-												<?php endforeach; ?>
-											</select>
-										</td>
-									</tr>
-								</table>
-
-								<p class="cmp-muted" id="cmp-razorpay-page-import-feedback"><?php esc_html_e( 'Import the selected payments without leaving this screen.', 'class-manager-pro' ); ?></p>
-								<?php submit_button( __( 'Import Students', 'class-manager-pro' ), 'primary' ); ?>
-							</form>
+							<div class="cmp-callout cmp-callout-info">
+								<p><?php esc_html_e( 'Fetching preview from Razorpay... You can already use "Import Students" or "Import Students (CSV / Excel)" below without waiting.', 'class-manager-pro' ); ?></p>
+							</div>
 						</section>
 					<?php endif; ?>
+				</div>
 
-					<?php
-					$page_logs = array_filter(
-						cmp_get_admin_logs( 25 ),
-						static function ( $log ) {
-							return isset( $log->action ) && 'razorpay_import' === $log->action;
-						}
-					);
-					?>
-
-					<section class="cmp-panel">
-						<div class="cmp-panel-header">
-							<div>
-								<h2><?php esc_html_e( 'Recent Razorpay Imports', 'class-manager-pro' ); ?></h2>
-								<p class="cmp-muted"><?php esc_html_e( 'The latest import activity is stored in the admin audit trail and logs the page, batch, counts, and import source.', 'class-manager-pro' ); ?></p>
-							</div>
+				<section class="cmp-panel">
+					<div class="cmp-panel-header">
+						<div>
+							<h2><?php esc_html_e( 'Import Students', 'class-manager-pro' ); ?></h2>
+							<p class="cmp-muted"><?php esc_html_e( 'Every successful payment is matched to the selected batch. Existing students and existing payment IDs are not duplicated, and large imports continue in background chunks to keep the screen responsive.', 'class-manager-pro' ); ?></p>
 						</div>
-						<div class="cmp-log-container">
-							<table class="widefat striped">
-								<thead>
-									<tr>
-										<th><?php esc_html_e( 'Timestamp', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Admin', 'class-manager-pro' ); ?></th>
-										<th><?php esc_html_e( 'Details', 'class-manager-pro' ); ?></th>
-									</tr>
-								</thead>
-								<tbody>
-									<?php if ( empty( $page_logs ) ) : ?>
-										<tr><td colspan="3"><?php esc_html_e( 'No Razorpay imports have been logged yet.', 'class-manager-pro' ); ?></td></tr>
-									<?php else : ?>
-										<?php foreach ( array_slice( $page_logs, 0, 5 ) as $log ) : ?>
-											<tr>
-												<td><?php echo esc_html( $log->created_at ); ?></td>
-												<td><?php echo esc_html( $log->admin_name ? $log->admin_name : __( 'System', 'class-manager-pro' ) ); ?></td>
-												<td><?php echo esc_html( $log->message ? $log->message : __( 'Razorpay import activity recorded.', 'class-manager-pro' ) ); ?></td>
-											</tr>
+					</div>
+
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="cmp-form" data-cmp-ajax-import="razorpay-page" data-cmp-feedback="#cmp-razorpay-page-import-feedback" data-cmp-busy-label="<?php esc_attr_e( 'Importing payments...', 'class-manager-pro' ); ?>">
+						<input type="hidden" name="action" value="cmp_import_razorpay_page_to_batch">
+						<input type="hidden" name="razorpay_page_id" value="<?php echo esc_attr( $page_id ); ?>">
+						<input type="hidden" name="return_page" value="<?php echo esc_attr( $selected_batch ? 'cmp-batches' : 'cmp-razorpay-import' ); ?>">
+						<?php if ( $selected_batch ) : ?>
+							<input type="hidden" name="return_action" value="view">
+						<?php endif; ?>
+						<?php wp_nonce_field( 'cmp_import_razorpay_page_to_batch' ); ?>
+
+						<table class="form-table" role="presentation">
+							<tr>
+								<th scope="row"><label for="cmp-import-class"><?php esc_html_e( 'Class', 'class-manager-pro' ); ?></label></th>
+								<td>
+									<select id="cmp-import-class" name="class_id" data-cmp-class-select required>
+										<option value="0"><?php esc_html_e( 'Choose class', 'class-manager-pro' ); ?></option>
+										<?php foreach ( $classes as $class ) : ?>
+											<option value="<?php echo esc_attr( (int) $class->id ); ?>" <?php selected( $class_id, (int) $class->id ); ?>><?php echo esc_html( $class->name ); ?></option>
 										<?php endforeach; ?>
-									<?php endif; ?>
-								</tbody>
-							</table>
+									</select>
+								</td>
+							</tr>
+							<tr>
+								<th scope="row"><label for="cmp-import-batch"><?php esc_html_e( 'Batch', 'class-manager-pro' ); ?></label></th>
+								<td>
+									<select id="cmp-import-batch" name="batch_id" data-cmp-batches required>
+										<option value="0"><?php esc_html_e( 'Choose batch', 'class-manager-pro' ); ?></option>
+										<?php foreach ( $batches as $batch ) : ?>
+											<option value="<?php echo esc_attr( (int) $batch->id ); ?>" data-class-id="<?php echo esc_attr( (int) $batch->class_id ); ?>" <?php selected( $batch_id, (int) $batch->id ); ?>><?php echo esc_html( $batch->batch_name ); ?></option>
+										<?php endforeach; ?>
+									</select>
+								</td>
+							</tr>
+						</table>
+
+						<p class="cmp-muted" id="cmp-razorpay-page-import-feedback"><?php esc_html_e( 'Import the selected payments without leaving this screen.', 'class-manager-pro' ); ?></p>
+						<?php submit_button( __( 'Import Students', 'class-manager-pro' ), 'primary' ); ?>
+					</form>
+				</section>
+
+				<?php
+				$page_logs = array_filter(
+					cmp_get_admin_logs( 25 ),
+					static function ( $log ) {
+						return isset( $log->action ) && 'razorpay_import' === $log->action;
+					}
+				);
+				?>
+
+				<section class="cmp-panel">
+					<div class="cmp-panel-header">
+						<div>
+							<h2><?php esc_html_e( 'Recent Razorpay Imports', 'class-manager-pro' ); ?></h2>
+							<p class="cmp-muted"><?php esc_html_e( 'The latest import activity is stored in the admin audit trail and logs the page, batch, counts, and import source.', 'class-manager-pro' ); ?></p>
 						</div>
-					</section>
-				<?php endif; ?>
+					</div>
+					<div class="cmp-log-container">
+						<table class="widefat striped">
+							<thead>
+								<tr>
+									<th><?php esc_html_e( 'Timestamp', 'class-manager-pro' ); ?></th>
+									<th><?php esc_html_e( 'Admin', 'class-manager-pro' ); ?></th>
+									<th><?php esc_html_e( 'Details', 'class-manager-pro' ); ?></th>
+								</tr>
+							</thead>
+							<tbody>
+								<?php if ( empty( $page_logs ) ) : ?>
+									<tr><td colspan="3"><?php esc_html_e( 'No Razorpay imports have been logged yet.', 'class-manager-pro' ); ?></td></tr>
+								<?php else : ?>
+									<?php foreach ( array_slice( $page_logs, 0, 5 ) as $log ) : ?>
+										<tr>
+											<td><?php echo esc_html( $log->created_at ); ?></td>
+											<td><?php echo esc_html( $log->admin_name ? $log->admin_name : __( 'System', 'class-manager-pro' ) ); ?></td>
+											<td><?php echo esc_html( $log->message ? $log->message : __( 'Razorpay import activity recorded.', 'class-manager-pro' ) ); ?></td>
+										</tr>
+									<?php endforeach; ?>
+								<?php endif; ?>
+							</tbody>
+						</table>
+					</div>
+				</section>
 			<?php endif; ?>
 		<?php endif; ?>
 	</div>

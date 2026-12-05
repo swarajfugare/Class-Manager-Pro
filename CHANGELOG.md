@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.4.2 - Non-Blocking Batch Import Payment Workspace & Razorpay CPU Optimization
+
+- **Instant Batch Import Payment Screen Opening (`admin/batches.php`, `admin/razorpay-import.php`, `assets/js/admin.js`)**:
+  - Separated the batch page's **Import CSV / Excel** link from the `razorpay_page_id` query parameter so opening CSV/Excel import from any batch loads instantaneously with zero Razorpay API requests.
+  - Made Razorpay payment preview loading non-blocking via `wp_ajax_cmp_fetch_razorpay_preview` + 120-second `cmp_rzp_prev_v1_*` transient caching so opening **Preview Payments** renders immediately without stalling PHP workers or triggering 503 timeouts.
+- **Eliminated PHP CPU & Blocking HTTP Loops During Razorpay Scanning (`includes/functions.php`)**:
+  - Added static memoization to `cmp_normalize_razorpay_page_reference()` and bounded per-payment JSON caching in `cmp_payment_matches_reference_or_title()` so `wp_json_encode()` never runs multiple times per payment inside loops.
+  - Indexed `cmp_get_all_razorpay_payment_pages()` results (`count=100`, 15-minute transient cache) and memoized batch IDs inside `$db_owned_rows` reconciliation so existing batches never trigger sequential per-batch Razorpay HTTP lookups.
+  - Added a 10-second wall-clock scan budget and 4-page cap for UI preview mode while preserving full-page matching accuracy during actual batch imports.
+
 ## 4.4.1 - Admin CPU / Memory / 503 Exhaustion Fix & Admin Speed Release
 
 - **Eliminated WordPress User Table OOM / 100% CPU Bomb (`includes/tutor.php`)**:

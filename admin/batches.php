@@ -1673,6 +1673,26 @@ function cmp_render_batches_page() {
 						<?php if ( empty( $filtered_batches ) ) : ?>
 							<tr><td colspan="9"><?php esc_html_e( 'No batches found.', 'class-manager-pro' ); ?></td></tr>
 						<?php else : ?>
+							<?php
+							$batch_teacher_ids = array();
+							$batch_course_ids  = array();
+							foreach ( $filtered_batches as $row ) {
+								if ( ! empty( $row->teacher_user_id ) ) {
+									$batch_teacher_ids[] = (int) $row->teacher_user_id;
+								}
+								if ( ! empty( $row->course_id ) ) {
+									$batch_course_ids[] = (int) $row->course_id;
+								}
+							}
+							$batch_teacher_ids = array_values( array_unique( $batch_teacher_ids ) );
+							$batch_course_ids  = array_values( array_unique( $batch_course_ids ) );
+							if ( ! empty( $batch_teacher_ids ) && function_exists( 'cache_users' ) ) {
+								cache_users( $batch_teacher_ids );
+							}
+							if ( ! empty( $batch_course_ids ) && function_exists( '_prime_post_caches' ) ) {
+								_prime_post_caches( $batch_course_ids, false, false );
+							}
+							?>
 							<?php foreach ( $filtered_batches as $row ) : ?>
 								<?php
 								$view_url     = cmp_admin_url( 'cmp-batches', array( 'action' => 'view', 'id' => (int) $row->id ) );

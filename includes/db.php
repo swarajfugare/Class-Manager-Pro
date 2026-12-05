@@ -12,13 +12,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Creates or updates all plugin tables.
  */
-function cmp_install() {
+function cmp_install( $force_schema = false ) {
 	global $wpdb;
+
+	$classes  = $wpdb->prefix . 'cmp_classes';
+	$schema_version = defined( 'CMP_SCHEMA_VERSION' ) ? CMP_SCHEMA_VERSION : CMP_VERSION;
+	$installed_schema = (string) get_option( 'cmp_schema_version', '' );
+
+	if ( ! $force_schema && $schema_version === $installed_schema && $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $classes ) ) ) {
+		update_option( 'cmp_db_version', CMP_VERSION, true );
+		return;
+	}
 
 	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
 	$charset_collate = $wpdb->get_charset_collate();
-	$classes         = $wpdb->prefix . 'cmp_classes';
 	$batches         = $wpdb->prefix . 'cmp_batches';
 	$students        = $wpdb->prefix . 'cmp_students';
 	$payments        = $wpdb->prefix . 'cmp_payments';
@@ -377,6 +385,7 @@ function cmp_install() {
 		update_option( 'cmp_legacy_backfill_426_done', '1', true );
 	}
 
+	update_option( 'cmp_schema_version', $schema_version, true );
 	update_option( 'cmp_db_version', CMP_VERSION, true );
 	set_transient( 'cmp_schema_verified_' . CMP_VERSION, 1, 12 * HOUR_IN_SECONDS );
 }
@@ -386,10 +395,26 @@ if ( ! function_exists( 'cmp_maybe_upgrade' ) ) {
 	 * Runs database upgrades on plugin updates with a mutex lock to prevent concurrent 503 stampedes.
 	 */
 	function cmp_maybe_upgrade() {
+		if ( function_exists( 'wp_doing_ajax' ) && wp_doing_ajax() ) {
+			return;
+		}
+
 		$installed_version = (string) get_option( 'cmp_db_version', '' );
 
 		// Schema for this exact CMP_VERSION has already been verified and installed.
 		if ( CMP_VERSION === $installed_version ) {
+			return;
+		}
+
+		$schema_version   = defined( 'CMP_SCHEMA_VERSION' ) ? CMP_SCHEMA_VERSION : CMP_VERSION;
+		$installed_schema = (string) get_option( 'cmp_schema_version', '' );
+
+		// Skip expensive 13-table dbDelta() DDL diffing on code-only patch updates when schema is already current.
+		if ( $schema_version === $installed_schema || ( '' === $installed_schema && '' !== $installed_version && version_compare( $installed_version, $schema_version, '>=' ) ) ) {
+			if ( $schema_version !== $installed_schema ) {
+				update_option( 'cmp_schema_version', $schema_version, true );
+			}
+			update_option( 'cmp_db_version', CMP_VERSION, true );
 			return;
 		}
 

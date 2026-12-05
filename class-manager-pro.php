@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Class Manager Pro
  * Description: Advanced Class, Batch, Student and Payment Management System with Tutor LMS and Razorpay Integration
- * Version: 4.4.0
+ * Version: 4.4.1
  * Author: Swaraj Fugare
  * Author URI: https://portfolio.matoshreecollection.in
  * Text Domain: class-manager-pro
@@ -14,7 +14,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CMP_VERSION', '4.4.0' );
+define( 'CMP_VERSION', '4.4.1' );
+define( 'CMP_SCHEMA_VERSION', '4.4.0' );
 define( 'CMP_PLUGIN_FILE', __FILE__ );
 define( 'CMP_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CMP_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
@@ -124,20 +125,42 @@ function cmp_should_load_core_files() {
  * @return void
  */
 function cmp_load_core_files( $include_public = false ) {
-	static $core_loaded   = false;
-	static $public_loaded = false;
+	static $core_loaded         = false;
+	static $public_loaded       = false;
+	static $razorpay_loaded     = false;
+	static $smartcertify_loaded = false;
+	static $whatsapp_loaded     = false;
 
 	if ( ! $core_loaded ) {
 		$core_loaded = true;
 		require_once CMP_PLUGIN_DIR . 'includes/functions.php';
 		require_once CMP_PLUGIN_DIR . 'includes/next-version.php';
 		require_once CMP_PLUGIN_DIR . 'includes/tutor.php';
+	}
+
+	$is_cli_or_cron  = ( defined( 'DOING_CRON' ) && DOING_CRON ) || ( defined( 'WP_CLI' ) && WP_CLI );
+	$is_ajax_request = function_exists( 'wp_doing_ajax' ) && wp_doing_ajax();
+	$action          = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
+	$page            = ( is_admin() && isset( $_GET['page'] ) ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+	$is_public_flow  = $include_public || cmp_is_public_batch_request();
+	$is_unscoped     = $is_cli_or_cron || $is_ajax_request || $is_public_flow || '' !== $action || '' === $page || cmp_is_cmp_rest_request();
+
+	if ( ! $razorpay_loaded && ( $is_unscoped || in_array( $page, array( 'cmp-razorpay-import', 'cmp-batches', 'cmp-payments', 'cmp-settings' ), true ) ) ) {
+		$razorpay_loaded = true;
 		require_once CMP_PLUGIN_DIR . 'includes/razorpay.php';
+	}
+
+	if ( ! $smartcertify_loaded && ( $is_unscoped || in_array( $page, array( 'cmp-batches', 'cmp-students', 'cmp-classes', 'cmp-settings' ), true ) ) ) {
+		$smartcertify_loaded = true;
 		require_once CMP_PLUGIN_DIR . 'includes/smartcertify-integration.php';
+	}
+
+	if ( ! $whatsapp_loaded && ( $is_unscoped || in_array( $page, array( 'cmp-batches', 'cmp-students', 'cmp-interested-students', 'cmp-settings' ), true ) ) ) {
+		$whatsapp_loaded = true;
 		require_once CMP_PLUGIN_DIR . 'includes/whatsapp.php';
 	}
 
-	if ( ( $include_public || cmp_is_public_batch_request() ) && ! $public_loaded ) {
+	if ( $is_public_flow && ! $public_loaded ) {
 		$public_loaded = true;
 		require_once CMP_PLUGIN_DIR . 'includes/public.php';
 	}
@@ -232,9 +255,25 @@ function cmp_deactivate_plugin() {
  * Runs database upgrades on plugin updates without loading db.php on normal requests.
  */
 function cmp_maybe_upgrade() {
+	if ( function_exists( 'wp_doing_ajax' ) && wp_doing_ajax() ) {
+		return;
+	}
+
 	$installed_version = (string) get_option( 'cmp_db_version', '' );
 
 	if ( CMP_VERSION === $installed_version ) {
+		return;
+	}
+
+	$schema_version   = defined( 'CMP_SCHEMA_VERSION' ) ? CMP_SCHEMA_VERSION : CMP_VERSION;
+	$installed_schema = (string) get_option( 'cmp_schema_version', '' );
+
+	// Avoid parsing db.php or running 13 dbDelta() table checks on code-only patch updates.
+	if ( $schema_version === $installed_schema || ( '' === $installed_schema && '' !== $installed_version && version_compare( $installed_version, $schema_version, '>=' ) ) ) {
+		if ( $schema_version !== $installed_schema ) {
+			update_option( 'cmp_schema_version', $schema_version, true );
+		}
+		update_option( 'cmp_db_version', CMP_VERSION, true );
 		return;
 	}
 

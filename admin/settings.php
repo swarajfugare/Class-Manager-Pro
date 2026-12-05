@@ -42,7 +42,7 @@ function cmp_render_settings_page() {
 	$last_sync_at              = (string) get_option( 'cmp_last_razorpay_sync_at', '' );
 	$last_sync_summary         = get_option( 'cmp_last_razorpay_sync_summary', array() );
 
-	$wa_settings               = function_exists( 'cmp_get_whatsapp_settings' ) ? cmp_get_whatsapp_settings() : array(
+	$wa_settings               = 'whatsapp' === $active_tab && function_exists( 'cmp_get_whatsapp_settings' ) ? cmp_get_whatsapp_settings() : array(
 		'enabled'              => false,
 		'auto_welcome'         => true,
 		'gateway_type'         => 'meta_cloud',
@@ -53,22 +53,22 @@ function cmp_render_settings_page() {
 		'webhook_verify_token' => '',
 		'welcome_template'     => '',
 	);
-	$wa_webhook_url            = rest_url( 'cmp/v1/whatsapp-webhook' );
-	$wp_razorpay_keys          = cmp_detect_wordpress_razorpay();
-	$credentials               = cmp_get_razorpay_credentials();
+	$wa_webhook_url            = 'whatsapp' === $active_tab ? rest_url( 'cmp/v1/whatsapp-webhook' ) : '';
+	$wp_razorpay_keys          = 'razorpay' === $active_tab && function_exists( 'cmp_detect_wordpress_razorpay' ) ? cmp_detect_wordpress_razorpay() : array();
+	$credentials               = 'razorpay' === $active_tab && function_exists( 'cmp_get_razorpay_credentials' ) ? cmp_get_razorpay_credentials() : array( 'key_id' => '', 'secret' => '' );
 	$has_api_credentials       = '' !== $credentials['key_id'] && '' !== $credentials['secret'];
 
-	$teachers                  = cmp_get_teacher_users();
-	$selected_teacher_log_id   = absint( cmp_field( $_GET, 'teacher_user_id', 0 ) );
-	$admin_logs                = cmp_get_admin_logs( 100 );
-	$teacher_logs              = $selected_teacher_log_id ? cmp_get_teacher_logs( $selected_teacher_log_id, 200 ) : array();
+	$teachers                  = 'logs' === $active_tab ? cmp_get_teacher_users() : array();
+	$selected_teacher_log_id   = 'logs' === $active_tab ? absint( cmp_field( $_GET, 'teacher_user_id', 0 ) ) : 0;
+	$admin_logs                = 'logs' === $active_tab ? cmp_get_admin_logs( 100 ) : array();
+	$teacher_logs              = ( 'logs' === $active_tab && $selected_teacher_log_id ) ? cmp_get_teacher_logs( $selected_teacher_log_id, 200 ) : array();
 
-	$students_export_url       = wp_nonce_url( add_query_arg( array( 'page' => 'cmp-students', 'cmp_export' => 'students' ), admin_url( 'admin.php' ) ), 'cmp_export_students' );
-	$payments_export_url       = wp_nonce_url( add_query_arg( array( 'page' => 'cmp-payments', 'cmp_export' => 'payments' ), admin_url( 'admin.php' ) ), 'cmp_export_payments' );
-	$classes_export_url        = wp_nonce_url( add_query_arg( array( 'page' => 'cmp-classes', 'cmp_export' => 'classes' ), admin_url( 'admin.php' ) ), 'cmp_export_classes' );
-	$admin_logs_export_url     = wp_nonce_url( add_query_arg( array( 'page' => 'cmp-settings', 'cmp_export' => 'admin-logs' ), admin_url( 'admin.php' ) ), 'cmp_export_admin-logs' );
-	$teacher_logs_export_url   = $selected_teacher_log_id ? wp_nonce_url( add_query_arg( array( 'page' => 'cmp-settings', 'cmp_export' => 'teacher-logs', 'teacher_user_id' => $selected_teacher_log_id ), admin_url( 'admin.php' ) ), 'cmp_export_teacher-logs' ) : '';
-	$smartcertify_status       = cmp_smartcertify_get_status_summary();
+	$students_export_url       = 'logs' === $active_tab ? wp_nonce_url( add_query_arg( array( 'page' => 'cmp-students', 'cmp_export' => 'students' ), admin_url( 'admin.php' ) ), 'cmp_export_students' ) : '';
+	$payments_export_url       = 'logs' === $active_tab ? wp_nonce_url( add_query_arg( array( 'page' => 'cmp-payments', 'cmp_export' => 'payments' ), admin_url( 'admin.php' ) ), 'cmp_export_payments' ) : '';
+	$classes_export_url        = 'logs' === $active_tab ? wp_nonce_url( add_query_arg( array( 'page' => 'cmp-classes', 'cmp_export' => 'classes' ), admin_url( 'admin.php' ) ), 'cmp_export_classes' ) : '';
+	$admin_logs_export_url     = 'logs' === $active_tab ? wp_nonce_url( add_query_arg( array( 'page' => 'cmp-settings', 'cmp_export' => 'admin-logs' ), admin_url( 'admin.php' ) ), 'cmp_export_admin-logs' ) : '';
+	$teacher_logs_export_url   = ( 'logs' === $active_tab && $selected_teacher_log_id ) ? wp_nonce_url( add_query_arg( array( 'page' => 'cmp-settings', 'cmp_export' => 'teacher-logs', 'teacher_user_id' => $selected_teacher_log_id ), admin_url( 'admin.php' ) ), 'cmp_export_teacher-logs' ) : '';
+	$smartcertify_status       = 'integrations' === $active_tab && function_exists( 'cmp_smartcertify_get_status_summary' ) ? cmp_smartcertify_get_status_summary() : array( 'enabled' => false, 'connection_label' => '', 'plugin_version' => '', 'last_sync_status' => '' );
 	?>
 	<div class="wrap cmp-wrap">
 		<h1><?php esc_html_e( 'Settings', 'class-manager-pro' ); ?></h1>

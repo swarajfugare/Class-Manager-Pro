@@ -24,7 +24,35 @@ function cmp_render_dashboard_page() {
 	$batch_performance_rows = $dashboard['batch_performance_rows'];
 	$class_revenue_rows     = $dashboard['class_revenue_rows'];
 	$teacher_rows           = $dashboard['teacher_rows'];
-	$interested_count       = function_exists( 'cmp_get_interested_students_count' ) ? cmp_get_interested_students_count() : 0;
+	$dash_extra             = cmp_get_cached_report_payload(
+		'cmp_dash_extra_v1',
+		static function () {
+			global $wpdb;
+
+			$today_start = current_time( 'Y-m-d 00:00:00' );
+
+			// Auto-heal UTR notes at most once every 15 minutes instead of running a table-scan UPDATE on every dashboard load.
+			if ( false === get_transient( 'cmp_utr_auto_heal_lock' ) ) {
+				set_transient( 'cmp_utr_auto_heal_lock', 1, 15 * MINUTE_IN_SECONDS );
+				$wpdb->query( "UPDATE " . cmp_table( 'students' ) . " SET notes = REPLACE(notes, '[TEMP_LINK_UTR:', '[APPROVED_UTR:') WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND total_fee <= paid_fee" );
+			}
+
+			return array(
+				'interested_count'        => function_exists( 'cmp_get_interested_students_count' ) ? cmp_get_interested_students_count() : 0,
+				'today_admissions'        => (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE created_at >= %s", $today_start ) ),
+				'today_revenue'           => (float) $wpdb->get_var( $wpdb->prepare( "SELECT SUM(amount) FROM " . cmp_table( 'payments' ) . " WHERE is_deleted = 0 AND (payment_date >= %s OR created_at >= %s)", $today_start, $today_start ) ),
+				'pending_utr_count'       => (int) $wpdb->get_var( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND notes NOT LIKE '%[APPROVED_UTR:%' AND total_fee > paid_fee AND batch_id > 0" ),
+				'completed_batches_count' => (int) $wpdb->get_var( "SELECT COUNT(id) FROM " . cmp_table( 'batches' ) . " WHERE status = 'completed'" ),
+			);
+		},
+		300
+	);
+	$interested_count        = isset( $dash_extra['interested_count'] ) ? (int) $dash_extra['interested_count'] : 0;
+	$today_admissions        = isset( $dash_extra['today_admissions'] ) ? (int) $dash_extra['today_admissions'] : 0;
+	$today_revenue           = isset( $dash_extra['today_revenue'] ) ? (float) $dash_extra['today_revenue'] : 0.0;
+	$pending_utr_count       = isset( $dash_extra['pending_utr_count'] ) ? (int) $dash_extra['pending_utr_count'] : 0;
+	$completed_batches_count = isset( $dash_extra['completed_batches_count'] ) ? (int) $dash_extra['completed_batches_count'] : 0;
+
 	$batch_alert_rows       = array_slice(
 		array_filter(
 			$batch_performance_rows,
@@ -45,21 +73,6 @@ function cmp_render_dashboard_page() {
 		0,
 		4
 	);
-
-	global $wpdb;
-	$today_start             = current_time( 'Y-m-d 00:00:00' );
-	$today_admissions        = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE created_at >= %s", $today_start ) );
-	$today_revenue           = (float) $wpdb->get_var( $wpdb->prepare( "SELECT SUM(amount) FROM " . cmp_table( 'payments' ) . " WHERE is_deleted = 0 AND (payment_date >= %s OR created_at >= %s)", $today_start, $today_start ) );
-
-	// Auto-heal UTR notes at most once every 15 minutes instead of running a table-scan UPDATE on every dashboard load
-	if ( false === get_transient( 'cmp_utr_auto_heal_lock' ) ) {
-		set_transient( 'cmp_utr_auto_heal_lock', 1, 15 * MINUTE_IN_SECONDS );
-		$wpdb->query( "UPDATE " . cmp_table( 'students' ) . " SET notes = REPLACE(notes, '[TEMP_LINK_UTR:', '[APPROVED_UTR:') WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND total_fee <= paid_fee" );
-	}
-
-	// Count only active admissions awaiting payment verification where balance is actually pending
-	$pending_utr_count       = (int) $wpdb->get_var( "SELECT COUNT(id) FROM " . cmp_table( 'students' ) . " WHERE notes LIKE '%[TEMP_LINK_UTR:%' AND notes NOT LIKE '%[APPROVED_UTR:%' AND total_fee > paid_fee AND batch_id > 0" );
-	$completed_batches_count = (int) $wpdb->get_var( "SELECT COUNT(id) FROM " . cmp_table( 'batches' ) . " WHERE status = 'completed'" );
 
 	wp_add_inline_script(
 		'cmp-admin',

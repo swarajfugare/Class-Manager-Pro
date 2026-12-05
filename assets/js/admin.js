@@ -696,13 +696,30 @@
 		const query = getSearchQuery($select);
 		const currentValue = String($select.val() || '');
 		const $list = $wrapper.find('.cmp-enhanced-select-options').first();
+		const isOpen = $wrapper.hasClass('is-open');
 		let visibleCount = 0;
 
 		if (!$wrapper.length || !$list.length) {
 			return;
 		}
 
-		$list.empty();
+		// Sync native option hidden/disabled flags without allocating thousands of DOM nodes while dropdown is closed.
+		if (!isOpen) {
+			$select.find('option').each(function () {
+				const $option = $(this);
+				const value = String($option.attr('value') || '');
+				const classHidden = String($option.attr('data-cmp-class-hidden') || '0') === '1';
+				const originalDisabled = String($option.attr('data-cmp-original-disabled') || '0') === '1';
+				$option.prop('hidden', classHidden).prop('disabled', classHidden ? value !== '' : originalDisabled);
+			});
+			if ($list[0].childNodes.length) {
+				$list.empty();
+			}
+			updateEnhancedSelectDisplay($select);
+			return;
+		}
+
+		const fragment = document.createDocumentFragment();
 
 		$select.find('option').each(function () {
 			const $option = $(this);
@@ -715,7 +732,6 @@
 			const isPlaceholder = value === '';
 			const matchesSearch = query === '' || normalizedText.indexOf(query) !== -1 || isSelected;
 			const shouldRender = !classHidden && (matchesSearch || isSelected) && !(query !== '' && isPlaceholder && !isSelected);
-			const $optionButton = $('<button type="button" class="cmp-enhanced-select-option"></button>');
 
 			$option.prop('hidden', classHidden).prop('disabled', classHidden ? value !== '' : originalDisabled);
 
@@ -723,30 +739,46 @@
 				return;
 			}
 
-			$optionButton.attr('data-cmp-option-value', value);
-			$optionButton.append($('<span class="cmp-enhanced-select-option-label"></span>').text(optionText || 'Select option'));
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = 'cmp-enhanced-select-option';
+			button.setAttribute('data-cmp-option-value', value);
+
+			const labelSpan = document.createElement('span');
+			labelSpan.className = 'cmp-enhanced-select-option-label';
+			labelSpan.textContent = optionText || 'Select option';
+			button.appendChild(labelSpan);
 
 			if (originalDisabled && !isSelected) {
-				$optionButton.prop('disabled', true);
+				button.disabled = true;
 			}
 
 			if (isSelected) {
-				$optionButton.addClass('is-selected');
-				$optionButton.append($('<span class="cmp-enhanced-select-option-check" aria-hidden="true"></span>').text('Selected'));
+				button.className += ' is-selected';
+				const checkSpan = document.createElement('span');
+				checkSpan.className = 'cmp-enhanced-select-option-check';
+				checkSpan.setAttribute('aria-hidden', 'true');
+				checkSpan.textContent = 'Selected';
+				button.appendChild(checkSpan);
 			}
 
 			if (isPlaceholder) {
-				$optionButton.addClass('is-placeholder');
+				button.className += ' is-placeholder';
 			}
 
-			$list.append($optionButton);
+			fragment.appendChild(button);
 			visibleCount++;
 		});
 
 		if (!visibleCount) {
-			$list.append($('<div class="cmp-enhanced-select-empty"></div>').text('No results found.'));
+			const emptyDiv = document.createElement('div');
+			emptyDiv.className = 'cmp-enhanced-select-empty';
+			emptyDiv.textContent = 'No results found.';
+			fragment.appendChild(emptyDiv);
 		}
 
+		$list.empty();
+		$list[0].appendChild(fragment);
 		updateEnhancedSelectDisplay($select);
 	}
 

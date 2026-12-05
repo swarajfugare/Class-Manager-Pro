@@ -3237,19 +3237,25 @@ function cmp_get_batch_by_razorpay_reference( $references ) {
  * @return array
  */
 function cmp_get_batch_overview_metrics() {
-	global $wpdb;
+	return cmp_get_cached_report_payload(
+		'cmp_batch_overview_metrics',
+		static function () {
+			global $wpdb;
 
-	$payment_revenue = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(' . cmp_payment_reporting_amount_sql( 'payments' ) . '), 0) FROM ' . cmp_table( 'payments' ) . ' payments WHERE is_deleted = 0' );
-	$manual_income   = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(manual_income), 0) FROM ' . cmp_table( 'batches' ) );
-	$total_expense   = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(amount), 0) FROM ' . cmp_table( 'expenses' ) );
+			$payment_revenue = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(' . cmp_payment_reporting_amount_sql( 'payments' ) . '), 0) FROM ' . cmp_table( 'payments' ) . ' payments WHERE is_deleted = 0' );
+			$manual_income   = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(manual_income), 0) FROM ' . cmp_table( 'batches' ) );
+			$total_expense   = (float) $wpdb->get_var( 'SELECT COALESCE(SUM(amount), 0) FROM ' . cmp_table( 'expenses' ) );
 
-	return array(
-		'total_batches'  => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . cmp_table( 'batches' ) ),
-		'active_batches' => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . cmp_table( 'batches' ) . ' WHERE status = %s', 'active' ) ),
-		'total_students' => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . cmp_table( 'students' ) ),
-		'total_revenue'  => $payment_revenue + $manual_income,
-		'total_expense'  => $total_expense,
-		'net_income'     => $payment_revenue + $manual_income - $total_expense,
+			return array(
+				'total_batches'  => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . cmp_table( 'batches' ) ),
+				'active_batches' => (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . cmp_table( 'batches' ) . ' WHERE status = %s', 'active' ) ),
+				'total_students' => (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . cmp_table( 'students' ) ),
+				'total_revenue'  => $payment_revenue + $manual_income,
+				'total_expense'  => $total_expense,
+				'net_income'     => $payment_revenue + $manual_income - $total_expense,
+			);
+		},
+		300
 	);
 }
 
@@ -3259,57 +3265,63 @@ function cmp_get_batch_overview_metrics() {
  * @return array
  */
 function cmp_get_batches_with_metrics() {
-	global $wpdb;
+	return cmp_get_cached_report_payload(
+		'cmp_batches_with_metrics',
+		static function () {
+			global $wpdb;
 
-	// Run fee-cap repair at most once every 30 minutes instead of locking the students table on every page load
-	if ( false === get_transient( 'cmp_fee_repair_batches_lock' ) ) {
-		set_transient( 'cmp_fee_repair_batches_lock', 1, 30 * MINUTE_IN_SECONDS );
-		$wpdb->query(
-			'UPDATE ' . cmp_table( 'students' ) . ' s
-			INNER JOIN ' . cmp_table( 'batches' ) . ' b ON b.id = s.batch_id
-			SET s.total_fee = b.batch_fee
-			WHERE b.batch_fee > 0 AND s.total_fee > b.batch_fee AND s.paid_fee <= b.batch_fee'
-		);
-	}
+			// Run fee-cap repair at most once every 30 minutes instead of locking the students table on every page load
+			if ( false === get_transient( 'cmp_fee_repair_batches_lock' ) ) {
+				set_transient( 'cmp_fee_repair_batches_lock', 1, 30 * MINUTE_IN_SECONDS );
+				$wpdb->query(
+					'UPDATE ' . cmp_table( 'students' ) . ' s
+					INNER JOIN ' . cmp_table( 'batches' ) . ' b ON b.id = s.batch_id
+					SET s.total_fee = b.batch_fee
+					WHERE b.batch_fee > 0 AND s.total_fee > b.batch_fee AND s.paid_fee <= b.batch_fee'
+				);
+			}
 
-	return $wpdb->get_results(
-		'SELECT
-			b.*,
-			c.name AS class_name,
-			c.total_fee AS class_total_fee,
-			COALESCE(st.student_count, 0) AS student_count,
-			COALESCE(st.pending_fee, 0) AS pending_fee,
-			COALESCE(st.total_fee, 0) AS total_fee,
-			COALESCE(st.paid_fee, 0) AS paid_fee,
-			(COALESCE(st.paid_fee, 0) + COALESCE(b.manual_income, 0)) AS revenue,
-			COALESCE(exp.total_expense, 0) AS total_expense,
-			COALESCE(exp.teacher_payment, 0) AS teacher_payment,
-			COALESCE(exp.ads_spend, 0) AS ads_spend,
-			CASE
-				WHEN COALESCE(st.total_fee, 0) > 0 THEN ROUND((COALESCE(st.paid_fee, 0) / st.total_fee) * 100, 2)
-				ELSE 0
-			END AS completion_percentage,
-			((COALESCE(st.paid_fee, 0) + COALESCE(b.manual_income, 0)) - COALESCE(exp.total_expense, 0)) AS net_income
-		FROM ' . cmp_table( 'batches' ) . ' b
-		LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id
-		LEFT JOIN (
-			SELECT batch_id,
-				COUNT(*) AS student_count,
-				SUM(total_fee) AS total_fee,
-				SUM(paid_fee) AS paid_fee,
-				SUM(GREATEST(total_fee - paid_fee, 0)) AS pending_fee
-			FROM ' . cmp_table( 'students' ) . '
-			GROUP BY batch_id
-		) st ON st.batch_id = b.id
-		LEFT JOIN (
-			SELECT batch_id,
-				SUM(amount) AS total_expense,
-				SUM(CASE WHEN category = \'teacher_payment\' THEN amount ELSE 0 END) AS teacher_payment,
-				SUM(CASE WHEN category IN (\'meta_ads\', \'ad_material\') THEN amount ELSE 0 END) AS ads_spend
-			FROM ' . cmp_table( 'expenses' ) . '
-			GROUP BY batch_id
-		) exp ON exp.batch_id = b.id
-		ORDER BY b.created_at DESC, b.id DESC'
+			return $wpdb->get_results(
+				'SELECT
+					b.*,
+					c.name AS class_name,
+					c.total_fee AS class_total_fee,
+					COALESCE(st.student_count, 0) AS student_count,
+					COALESCE(st.pending_fee, 0) AS pending_fee,
+					COALESCE(st.total_fee, 0) AS total_fee,
+					COALESCE(st.paid_fee, 0) AS paid_fee,
+					(COALESCE(st.paid_fee, 0) + COALESCE(b.manual_income, 0)) AS revenue,
+					COALESCE(exp.total_expense, 0) AS total_expense,
+					COALESCE(exp.teacher_payment, 0) AS teacher_payment,
+					COALESCE(exp.ads_spend, 0) AS ads_spend,
+					CASE
+						WHEN COALESCE(st.total_fee, 0) > 0 THEN ROUND((COALESCE(st.paid_fee, 0) / st.total_fee) * 100, 2)
+						ELSE 0
+					END AS completion_percentage,
+					((COALESCE(st.paid_fee, 0) + COALESCE(b.manual_income, 0)) - COALESCE(exp.total_expense, 0)) AS net_income
+				FROM ' . cmp_table( 'batches' ) . ' b
+				LEFT JOIN ' . cmp_table( 'classes' ) . ' c ON c.id = b.class_id
+				LEFT JOIN (
+					SELECT batch_id,
+						COUNT(*) AS student_count,
+						SUM(total_fee) AS total_fee,
+						SUM(paid_fee) AS paid_fee,
+						SUM(GREATEST(total_fee - paid_fee, 0)) AS pending_fee
+					FROM ' . cmp_table( 'students' ) . '
+					GROUP BY batch_id
+				) st ON st.batch_id = b.id
+				LEFT JOIN (
+					SELECT batch_id,
+						SUM(amount) AS total_expense,
+						SUM(CASE WHEN category = \'teacher_payment\' THEN amount ELSE 0 END) AS teacher_payment,
+						SUM(CASE WHEN category IN (\'meta_ads\', \'ad_material\') THEN amount ELSE 0 END) AS ads_spend
+					FROM ' . cmp_table( 'expenses' ) . '
+					GROUP BY batch_id
+				) exp ON exp.batch_id = b.id
+				ORDER BY b.created_at DESC, b.id DESC'
+			);
+		},
+		300
 	);
 }
 
@@ -4667,16 +4679,19 @@ function cmp_flush_dashboard_cache() {
 		delete_transient( 'cmp_dash_snapshot_' . $range );
 		wp_cache_delete( 'cmp_dash_snapshot_' . $range, 'class-manager-pro' );
 	}
-	delete_transient( 'cmp_analytics_report_v33' );
-	wp_cache_delete( 'cmp_analytics_report_v33', 'class-manager-pro' );
-	delete_transient( 'cmp_analytics_extra_v1' );
-	wp_cache_delete( 'cmp_analytics_extra_v1', 'class-manager-pro' );
-	delete_transient( 'cmp_student_overview_metrics' );
-	wp_cache_delete( 'cmp_student_overview_metrics', 'class-manager-pro' );
-	delete_transient( 'cmp_batches_with_metrics' );
-	wp_cache_delete( 'cmp_batches_with_metrics', 'class-manager-pro' );
-	delete_transient( 'cmp_batch_overview_metrics' );
-	wp_cache_delete( 'cmp_batch_overview_metrics', 'class-manager-pro' );
+	foreach ( array(
+		'cmp_analytics_report_v33',
+		'cmp_analytics_extra_v1',
+		'cmp_student_overview_metrics',
+		'cmp_batches_with_metrics',
+		'cmp_batch_overview_metrics',
+		'cmp_dash_extra_v1',
+		'cmp_crm_summary_counts',
+		'cmp_tutor_instructors_v1',
+	) as $cache_key ) {
+		delete_transient( $cache_key );
+		wp_cache_delete( $cache_key, 'class-manager-pro' );
+	}
 	update_option( 'cmp_cache_epoch', (string) time(), true );
 }
 
@@ -7939,12 +7954,15 @@ function cmp_get_dashboard_metrics( $range = 'month' ) {
 			$bounds['end']
 		)
 	);
-	// Auto-repair any unassigned student records so unassigned leads never inflate pending fees
-	$wpdb->query(
-		'UPDATE ' . cmp_table( 'students' ) . '
-		SET total_fee = paid_fee
-		WHERE (batch_id = 0 OR batch_id IS NULL) AND total_fee > paid_fee'
-	);
+	// Auto-repair any unassigned student records at most once every 30 minutes instead of table-locking on cold snapshot builds.
+	if ( false === get_transient( 'cmp_fee_repair_unassigned_lock' ) ) {
+		set_transient( 'cmp_fee_repair_unassigned_lock', 1, 30 * MINUTE_IN_SECONDS );
+		$wpdb->query(
+			'UPDATE ' . cmp_table( 'students' ) . '
+			SET total_fee = paid_fee
+			WHERE (batch_id = 0 OR batch_id IS NULL) AND total_fee > paid_fee'
+		);
+	}
 
 	$student_aggregates = $wpdb->get_row(
 		'SELECT 
@@ -8218,7 +8236,7 @@ function cmp_get_dashboard_snapshot( $range = 'month' ) {
 				),
 			);
 		},
-		300
+		600
 	);
 }
 

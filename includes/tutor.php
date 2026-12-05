@@ -97,49 +97,105 @@ function cmp_get_tutor_course_url( $course_id ) {
  * @return array
  */
 function cmp_get_tutor_instructors( $include_user_id = 0 ) {
-	$include_user_id = absint( $include_user_id );
-	$users           = get_users(
-		array(
-			'role'    => 'tutor_instructor',
-			'fields'  => array( 'ID', 'display_name', 'user_email', 'roles' ),
-			'orderby' => 'display_name',
-			'order'   => 'ASC',
-		)
-	);
+	static $cached_base_users = null;
 
-	if ( ! is_array( $users ) ) {
-		$users = array();
+	$include_user_id = absint( $include_user_id );
+
+	if ( null === $cached_base_users ) {
+		$transient_users = get_transient( 'cmp_tutor_instructors_v1' );
+		if ( is_array( $transient_users ) ) {
+			$cached_base_users = $transient_users;
+		}
 	}
 
-	if ( empty( $users ) ) {
-		$candidate_users = get_users(
+	if ( null === $cached_base_users ) {
+		$raw_users = get_users(
 			array(
-				'fields'  => array( 'ID', 'display_name', 'user_email', 'roles' ),
+				'role'    => 'tutor_instructor',
+				'fields'  => array( 'ID', 'display_name', 'user_email' ),
 				'orderby' => 'display_name',
 				'order'   => 'ASC',
+				'number'  => 200,
 			)
 		);
 
-		foreach ( $candidate_users as $candidate_user ) {
-			$candidate_user = get_userdata( isset( $candidate_user->ID ) ? (int) $candidate_user->ID : 0 );
+		if ( ! is_array( $raw_users ) ) {
+			$raw_users = array();
+		}
 
-			if ( ! ( $candidate_user instanceof WP_User ) ) {
-				continue;
+		$normalized = array();
+
+		if ( ! empty( $raw_users ) ) {
+			foreach ( $raw_users as $raw_user ) {
+				if ( empty( $raw_user->ID ) ) {
+					continue;
+				}
+				$normalized[] = (object) array(
+					'ID'           => (int) $raw_user->ID,
+					'display_name' => isset( $raw_user->display_name ) ? (string) $raw_user->display_name : '',
+					'user_email'   => isset( $raw_user->user_email ) ? (string) $raw_user->user_email : '',
+					'roles'        => isset( $raw_user->roles ) ? (array) $raw_user->roles : array( 'tutor_instructor' ),
+				);
+			}
+		} else {
+			// Fallback strictly to editorial/admin roles so thousands of student/subscriber accounts are never loaded into RAM.
+			$candidate_users = get_users(
+				array(
+					'role__in' => array( 'tutor_instructor', 'administrator', 'editor', 'author' ),
+					'fields'   => array( 'ID', 'display_name', 'user_email' ),
+					'orderby'  => 'display_name',
+					'order'    => 'ASC',
+					'number'   => 200,
+				)
+			);
+
+			if ( ! is_array( $candidate_users ) ) {
+				$candidate_users = array();
 			}
 
-			if (
-				user_can( $candidate_user, 'tutor_instructor' ) ||
-				user_can( $candidate_user, 'manage_tutor' ) ||
-				user_can( $candidate_user, 'publish_course' ) ||
-				user_can( $candidate_user, 'publish_courses' ) ||
-				user_can( $candidate_user, 'edit_course' ) ||
-				user_can( $candidate_user, 'edit_courses' ) ||
-				user_can( $candidate_user, 'edit_others_courses' )
-			) {
-				$users[] = $candidate_user;
+			$candidate_ids = array();
+			foreach ( $candidate_users as $candidate_user ) {
+				if ( ! empty( $candidate_user->ID ) ) {
+					$candidate_ids[] = (int) $candidate_user->ID;
+				}
+			}
+
+			if ( ! empty( $candidate_ids ) && function_exists( 'cache_users' ) ) {
+				cache_users( $candidate_ids );
+			}
+
+			foreach ( $candidate_users as $candidate_user ) {
+				$candidate_id   = isset( $candidate_user->ID ) ? (int) $candidate_user->ID : 0;
+				$candidate_data = $candidate_user instanceof WP_User ? $candidate_user : ( $candidate_id ? get_userdata( $candidate_id ) : null );
+
+				if ( ! ( $candidate_data instanceof WP_User ) ) {
+					continue;
+				}
+
+				if (
+					user_can( $candidate_data, 'tutor_instructor' ) ||
+					user_can( $candidate_data, 'manage_tutor' ) ||
+					user_can( $candidate_data, 'publish_course' ) ||
+					user_can( $candidate_data, 'publish_courses' ) ||
+					user_can( $candidate_data, 'edit_course' ) ||
+					user_can( $candidate_data, 'edit_courses' ) ||
+					user_can( $candidate_data, 'edit_others_courses' )
+				) {
+					$normalized[] = (object) array(
+						'ID'           => (int) $candidate_data->ID,
+						'display_name' => (string) $candidate_data->display_name,
+						'user_email'   => (string) $candidate_data->user_email,
+						'roles'        => (array) $candidate_data->roles,
+					);
+				}
 			}
 		}
+
+		$cached_base_users = $normalized;
+		set_transient( 'cmp_tutor_instructors_v1', $cached_base_users, 5 * MINUTE_IN_SECONDS );
 	}
+
+	$users = $cached_base_users;
 
 	if ( $include_user_id ) {
 		$found = false;

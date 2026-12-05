@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.4.1 - Admin CPU / Memory / 503 Exhaustion Fix & Admin Speed Release
+
+- **Eliminated WordPress User Table OOM / 100% CPU Bomb (`includes/tutor.php`)**:
+  - Removed the unbounded role-less `get_users()` fallback in `cmp_get_tutor_instructors()` that loaded every student/subscriber WordPress account into RAM with `get_userdata()` + capability checks on admin screens.
+  - Replaced with a staff-role-scoped query (`role__in => ['tutor_instructor','administrator','editor','author']`, capped at 200), `cache_users()` preloading, static per-request caching, and a 5-minute `cmp_tutor_instructors_v1` transient cache.
+- **Cached Uncached Heavy Admin Aggregates & Preloaded Batch Lookups (`includes/functions.php`, `admin/`)**:
+  - Wired `cmp_get_batch_overview_metrics()` and `cmp_get_batches_with_metrics()` through `cmp_get_cached_report_payload()` (invalidated automatically by `cmp_flush_dashboard_cache()` on all saves/imports).
+  - Rate-limited the unassigned student `UPDATE` in `cmp_get_dashboard_metrics()` via the 30-minute `cmp_fee_repair_unassigned_lock` transient, and cached extra dashboard card counters (`cmp_dash_extra_v1`), CRM status counters (`cmp_crm_summary_counts` single grouped SQL), and preloaded batch table teacher/course caches.
+  - Scoped `admin/settings.php` tab queries (`razorpay`, `integrations`, `logs`) so opening Settings no longer loads teacher lists, admin logs, or SmartCertify checks unnecessarily.
+- **Scoped Integration Modules, Zero-dbDelta Patch Upgrades & Deferred Select DOM (`class-manager-pro.php`, `includes/db.php`, `assets/js/admin.js`)**:
+  - Added `CMP_SCHEMA_VERSION` so code-only patch updates skip running `13 x dbDelta()` schema diffs on plugin pages and never run upgrades during AJAX.
+  - Scoped `razorpay.php`, `smartcertify-integration.php`, and `whatsapp.php` loading strictly to admin screens, CRON, webhooks, or actions that use them.
+  - Deferred `.cmp-enhanced-select-options` `<button>` DOM allocation in `assets/js/admin.js` until a searchable dropdown is actually opened.
+
 ## 4.4.0 - Production Launch Release: True Lazy-Loading, Strict Razorpay Routing & Zero-Timeout Imports
 
 - **Site-Wide Lightweight Architecture**:

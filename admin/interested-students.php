@@ -42,11 +42,47 @@ function cmp_render_interested_students_workspace( $embedded = false ) {
 	$classes = cmp_get_classes();
 	$batches = cmp_get_batches();
 	$follow_up_statuses = cmp_get_interested_student_follow_up_statuses();
-	$crm_total         = cmp_get_interested_students_count();
-	$crm_pending       = cmp_get_interested_students_count( array( 'follow_up_status' => 'follow_up_pending' ) );
-	$crm_contacted     = cmp_get_interested_students_count( array( 'follow_up_status' => 'contacted' ) );
-	$crm_converted     = cmp_get_interested_students_count( array( 'follow_up_status' => 'converted' ) );
-	$crm_not_interest  = cmp_get_interested_students_count( array( 'follow_up_status' => 'not_interested' ) );
+	$crm_summary_counts = cmp_get_cached_report_payload(
+		'cmp_crm_summary_counts',
+		static function () {
+			global $wpdb;
+
+			$rows   = $wpdb->get_results(
+				'SELECT COALESCE(follow_up_status, \'\') AS follow_up_status, COUNT(*) AS total FROM ' . cmp_table( 'interested_students' ) . ' GROUP BY follow_up_status'
+			);
+			$counts = array(
+				'total'          => 0,
+				'pending'        => 0,
+				'contacted'      => 0,
+				'converted'      => 0,
+				'not_interested' => 0,
+			);
+
+			foreach ( (array) $rows as $row ) {
+				$count            = isset( $row->total ) ? (int) $row->total : 0;
+				$counts['total'] += $count;
+				$status_key       = isset( $row->follow_up_status ) ? (string) $row->follow_up_status : '';
+
+				if ( 'follow_up_pending' === $status_key ) {
+					$counts['pending'] += $count;
+				} elseif ( 'contacted' === $status_key ) {
+					$counts['contacted'] += $count;
+				} elseif ( 'converted' === $status_key ) {
+					$counts['converted'] += $count;
+				} elseif ( 'not_interested' === $status_key ) {
+					$counts['not_interested'] += $count;
+				}
+			}
+
+			return $counts;
+		},
+		120
+	);
+	$crm_total         = isset( $crm_summary_counts['total'] ) ? (int) $crm_summary_counts['total'] : 0;
+	$crm_pending       = isset( $crm_summary_counts['pending'] ) ? (int) $crm_summary_counts['pending'] : 0;
+	$crm_contacted     = isset( $crm_summary_counts['contacted'] ) ? (int) $crm_summary_counts['contacted'] : 0;
+	$crm_converted     = isset( $crm_summary_counts['converted'] ) ? (int) $crm_summary_counts['converted'] : 0;
+	$crm_not_interest  = isset( $crm_summary_counts['not_interested'] ) ? (int) $crm_summary_counts['not_interested'] : 0;
 	$email_status_options = array(
 		''        => __( 'All email statuses', 'class-manager-pro' ),
 		'sent'    => __( 'Email sent', 'class-manager-pro' ),

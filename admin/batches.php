@@ -1165,7 +1165,22 @@ function cmp_render_batch_certificates_tab( $batch ) {
 	$pending_count    = $cert_data['pending_count'];
 	$storage_saved    = isset( $cert_data['storage_saved'] ) ? $cert_data['storage_saved'] : max( 0, $total_students - $generated_count );
 	$download_rate    = $total_students > 0 ? round( ( $downloaded_count / $total_students ) * 100, 1 ) : 0;
+	$sync_error       = (string) get_option( 'cmp_smartcertify_last_sync_error_' . $batch_id, '' );
 	?>
+	<?php if ( '' !== $sync_error || ( 'completed' === (string) $batch->status && $pending_count > 0 ) ) : ?>
+		<div class="notice notice-warning" style="margin:12px 0;padding:12px 14px;border-left:4px solid #d97706;">
+			<p style="margin:0;">
+				<strong><?php esc_html_e( 'SmartCertify Sync Notice:', 'class-manager-pro' ); ?></strong>
+				<?php
+				if ( '' !== $sync_error ) {
+					echo esc_html( $sync_error );
+				} else {
+					echo esc_html( sprintf( __( '%d student(s) in this batch are not yet synced to SmartCertify. Click "Assign Codes (On-Demand Ready)" below to sync their 6-digit codes.', 'class-manager-pro' ), $pending_count ) );
+				}
+				?>
+			</p>
+		</div>
+	<?php endif; ?>
 	<div class="cmp-cards cmp-cards-4">
 		<div class="cmp-card">
 			<span><?php esc_html_e( 'Total Enrolled Students', 'class-manager-pro' ); ?></span>

@@ -5629,11 +5629,13 @@ function cmp_handle_toggle_batch_status() {
 		sprintf( __( 'Batch "%1$s" marked as %2$s.', 'class-manager-pro' ), $batch->batch_name, $new_status )
 	);
 
+	$cert_sync_result = null;
+
 	if ( 'completed' === $new_status ) {
 		try {
 			if ( function_exists( 'cmp_auto_generate_batch_certificates' ) ) {
 				// Assign certificate codes for on-demand generation (no PDF files stored on disk until requested)
-				cmp_auto_generate_batch_certificates( $batch_id, false, true );
+				$cert_sync_result = cmp_auto_generate_batch_certificates( $batch_id, false, true );
 			}
 			do_action(
 				'cmp_smartcertify_batch_completed',
@@ -5650,18 +5652,29 @@ function cmp_handle_toggle_batch_status() {
 				)
 			);
 		} catch ( Throwable $e ) {
-			// Fail-safe against external plugin errors
+			$cert_sync_result = array(
+				'success' => false,
+				'message' => $e->getMessage(),
+			);
 		}
 	}
 
-	$message = 'completed' === $new_status
-		? sprintf( __( 'Batch "%s" marked as completed. Certificate codes assigned for on-demand generation!', 'class-manager-pro' ), $batch->batch_name )
-		: sprintf( __( 'Batch "%s" reopened as active successfully.', 'class-manager-pro' ), $batch->batch_name );
+	$notice_type = 'success';
+	if ( 'completed' === $new_status ) {
+		if ( is_array( $cert_sync_result ) && empty( $cert_sync_result['success'] ) && ! empty( $cert_sync_result['message'] ) ) {
+			$message     = sprintf( __( 'Batch "%1$s" marked as completed, but certificate code sync failed: %2$s', 'class-manager-pro' ), $batch->batch_name, $cert_sync_result['message'] );
+			$notice_type = 'error';
+		} else {
+			$message = sprintf( __( 'Batch "%s" marked as completed. Certificate codes assigned for on-demand generation!', 'class-manager-pro' ), $batch->batch_name );
+		}
+	} else {
+		$message = sprintf( __( 'Batch "%s" reopened as active successfully.', 'class-manager-pro' ), $batch->batch_name );
+	}
 
 	cmp_redirect(
 		'cmp-batches',
 		$message,
-		'success',
+		$notice_type,
 		array(
 			'action' => 'view',
 			'id'     => $batch_id,

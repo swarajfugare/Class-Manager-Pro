@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.4.4 - SmartCertify Sync Self-Healing, Legacy Index Cleanup & Exact Validation Match
+
+- **Hardened SmartCertify Code Sync (`includes/smartcertify-integration.php`, `includes/functions.php`, `admin/batches.php`)**:
+  - Added automatic detection and cleanup of legacy single-column `UNIQUE` indexes on `wp_smartcertify_codes.code` so multi-batch 6-digit phone codes never fail silently with duplicate key errors.
+  - Added dynamic `SHOW COLUMNS` schema mapping + explicit `$wpdb->insert` / `$wpdb->update` error checking so failures are surfaced directly on the Batch → Certificates tab instead of hidden.
+  - Synced exact `wp_smartcertify_classes.class_name` and `class_id` across all matching active `wp_smartcertify_batches` rows, matched existing rows strictly by student name before empty-name phone matches, upgraded un-downloaded mismatched codes to last 6 mobile digits, and added automatic self-healing when opening a completed batch's Certificates tab.
+
 ## 4.4.3 - Certificate Codes Fixed: Last 6 Mobile Digits & SmartCertify Sync Repair
 
 - **Fixed SmartCertify Code Rejection & Sync Failures (`includes/smartcertify-integration.php`, `includes/functions.php`)**:

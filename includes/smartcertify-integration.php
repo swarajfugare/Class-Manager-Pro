@@ -280,53 +280,140 @@ function cmp_smartcertify_is_legacy_broken_code( $code ) {
 	return '' === $code || false !== strpos( $code, '-' ) || 1 === preg_match( '/^CMP-?B\d+-?S\d+$/i', $code );
 }
 
+function cmp_smartcertify_normalize_label( $value ) {
+	$decoded = wp_specialchars_decode( (string) $value, ENT_QUOTES );
+	$decoded = preg_replace( '/\s+/', ' ', trim( $decoded ) );
+	return function_exists( 'mb_strtolower' ) ? mb_strtolower( $decoded ) : strtolower( $decoded );
+}
+
 /**
  * Looks up existing SmartCertify class and batch IDs matching a CMP batch without creating rows.
  *
  * @param object $batch CMP batch object.
- * @return array{sc_class_id:int,sc_batch_id:int}
+ * @return array{sc_class_id:int,sc_batch_id:int,sc_batch_ids:array,sc_class_name:string}
  */
 function cmp_smartcertify_resolve_batch_ids( $batch ) {
 	global $wpdb;
 
 	$sc_class_id   = 0;
 	$sc_batch_id   = 0;
+	$sc_batch_ids  = array();
+	$sc_class_name = (string) $batch->class_name;
 	$classes_table = $wpdb->prefix . 'smartcertify_classes';
 	$batches_table = $wpdb->prefix . 'smartcertify_batches';
 
 	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $classes_table ) ) ) !== $classes_table ) {
-		return array( 'sc_class_id' => 0, 'sc_batch_id' => 0 );
+		return array( 'sc_class_id' => 0, 'sc_batch_id' => 0, 'sc_batch_ids' => array(), 'sc_class_name' => $sc_class_name );
 	}
 
-	$sc_class_id = (int) $wpdb->get_var(
+	$target_class_norm = cmp_smartcertify_normalize_label( $batch->class_name );
+	$class_row         = $wpdb->get_row(
 		$wpdb->prepare(
-			"SELECT id FROM $classes_table WHERE LOWER(TRIM(class_name)) = LOWER(TRIM(%s)) LIMIT 1",
+			"SELECT id, class_name FROM $classes_table WHERE LOWER(TRIM(class_name)) = LOWER(TRIM(%s)) ORDER BY id ASC LIMIT 1",
 			(string) $batch->class_name
 		)
 	);
+	if ( ! $class_row && '' !== $target_class_norm ) {
+		foreach ( (array) $wpdb->get_results( "SELECT id, class_name FROM $classes_table ORDER BY id ASC" ) as $c_cand ) {
+			if ( cmp_smartcertify_normalize_label( $c_cand->class_name ) === $target_class_norm ) {
+				$class_row = $c_cand;
+				break;
+			}
+		}
+	}
+
+	if ( $class_row ) {
+		$sc_class_id   = (int) $class_row->id;
+		$sc_class_name = (string) $class_row->class_name;
+	}
 
 	if ( $sc_class_id > 0 && $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $batches_table ) ) ) === $batches_table ) {
-		$sc_batch_id = (int) $wpdb->get_var(
+		$target_batch_norm = cmp_smartcertify_normalize_label( $batch->batch_name );
+		$batch_rows        = (array) $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id FROM $batches_table WHERE class_id = %d AND LOWER(TRIM(batch_name)) = LOWER(TRIM(%s)) LIMIT 1",
-				$sc_class_id,
-				(string) $batch->batch_name
+				"SELECT id, batch_name FROM $batches_table WHERE class_id = %d ORDER BY id ASC",
+				$sc_class_id
 			)
 		);
+		foreach ( $batch_rows as $b_cand ) {
+			if ( cmp_smartcertify_normalize_label( $b_cand->batch_name ) === $target_batch_norm ) {
+				$sc_batch_ids[] = (int) $b_cand->id;
+			}
+		}
+		if ( ! empty( $sc_batch_ids ) ) {
+			$sc_batch_id = (int) $sc_batch_ids[0];
+		}
 	}
 
 	return array(
-		'sc_class_id' => $sc_class_id,
-		'sc_batch_id' => $sc_batch_id,
+		'sc_class_id'   => $sc_class_id,
+		'sc_batch_id'   => $sc_batch_id,
+		'sc_batch_ids'  => $sc_batch_ids,
+		'sc_class_name' => $sc_class_name,
 	);
 }
 
 /**
- * Ensures the SmartCertify class and active batch exist (with teacher name & signature synced).
+ * Drops any legacy single-column UNIQUE index on `code` alone so multiple batches can share 6-digit codes,
+ * and returns the existing columns of wp_smartcertify_codes.
+ *
+ * @return array<string,bool>
+ */
+function cmp_smartcertify_ensure_codes_schema_ready() {
+	static $columns_cache = null;
+	if ( is_array( $columns_cache ) ) {
+		return $columns_cache;
+	}
+
+	global $wpdb;
+	$codes_table = $wpdb->prefix . 'smartcertify_codes';
+
+	$indexes = $wpdb->get_results( "SHOW INDEX FROM $codes_table" );
+	if ( is_array( $indexes ) && ! empty( $indexes ) ) {
+		$by_key = array();
+		foreach ( $indexes as $idx ) {
+			if ( empty( $idx->Key_name ) || 'PRIMARY' === $idx->Key_name ) {
+				continue;
+			}
+			$kname = (string) $idx->Key_name;
+			if ( ! isset( $by_key[ $kname ] ) ) {
+				$by_key[ $kname ] = array(
+					'non_unique' => isset( $idx->Non_unique ) ? (int) $idx->Non_unique : 1,
+					'cols'       => array(),
+				);
+			}
+			$by_key[ $kname ]['cols'][] = strtolower( (string) ( $idx->Column_name ?? '' ) );
+		}
+		foreach ( $by_key as $kname => $meta ) {
+			if ( 0 === $meta['non_unique'] && array( 'code' ) === $meta['cols'] ) {
+				$safe_key = preg_replace( '/[^A-Za-z0-9_]/', '', $kname );
+				if ( '' !== $safe_key ) {
+					$wpdb->query( "ALTER TABLE $codes_table DROP INDEX `$safe_key`" );
+				}
+			}
+		}
+	}
+
+	$cols_map = array();
+	$col_rows = $wpdb->get_results( "SHOW COLUMNS FROM $codes_table" );
+	if ( is_array( $col_rows ) && ! empty( $col_rows ) ) {
+		foreach ( $col_rows as $col_row ) {
+			if ( ! empty( $col_row->Field ) ) {
+				$cols_map[ strtolower( (string) $col_row->Field ) ] = true;
+			}
+		}
+	}
+
+	$columns_cache = $cols_map;
+	return $cols_map;
+}
+
+/**
+ * Ensures the SmartCertify class and active batch(es) exist (with teacher name & signature synced).
  *
  * @param object $batch     CMP batch object.
  * @param string $now_mysql Current MySQL datetime string.
- * @return array{sc_class_id:int,sc_batch_id:int,teacher_name:string,teacher_signature_id:int,teacher_signature_url:string}
+ * @return array{sc_class_id:int,sc_class_name:string,sc_batch_id:int,sc_batch_ids:array,teacher_name:string,teacher_signature_id:int,teacher_signature_url:string,error:string}
  */
 function cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql = '' ) {
 	global $wpdb;
@@ -342,90 +429,115 @@ function cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql = '' ) {
 	$teacher_name  = ! empty( $sig_data['teacher_name'] ) ? (string) $sig_data['teacher_name'] : ( function_exists( 'cmp_get_teacher_label' ) ? cmp_get_teacher_label( $teacher_uid ) : '' );
 	$sig_id        = ! empty( $sig_data['teacher_signature_id'] ) ? absint( $sig_data['teacher_signature_id'] ) : 0;
 	$sig_url       = ! empty( $sig_data['teacher_signature_url'] ) ? esc_url_raw( $sig_data['teacher_signature_url'] ) : '';
+	$last_error    = '';
 
-	$existing_sc_class = $wpdb->get_row(
-		$wpdb->prepare(
-			"SELECT id FROM $classes_table WHERE LOWER(TRIM(class_name)) = LOWER(TRIM(%s)) LIMIT 1",
-			(string) $batch->class_name
-		)
-	);
-	if ( $existing_sc_class ) {
-		$sc_class_id = (int) $existing_sc_class->id;
-	} else {
-		$wpdb->insert(
+	$resolved      = cmp_smartcertify_resolve_batch_ids( $batch );
+	$sc_class_id   = (int) $resolved['sc_class_id'];
+	$sc_class_name = (string) $resolved['sc_class_name'];
+
+	if ( 0 === $sc_class_id ) {
+		$sc_class_name = wp_specialchars_decode( trim( (string) $batch->class_name ), ENT_QUOTES );
+		$ins_class     = $wpdb->insert(
 			$classes_table,
 			array(
-				'class_name' => (string) $batch->class_name,
+				'class_name' => $sc_class_name,
 				'created_at' => $now_mysql,
 			),
 			array( '%s', '%s' )
 		);
-		$sc_class_id = (int) $wpdb->insert_id;
+		if ( false === $ins_class ) {
+			$last_error = (string) ( $wpdb->last_error ?? '' );
+		} else {
+			$sc_class_id = (int) $wpdb->insert_id;
+		}
 	}
 
-	$sc_batch_id       = 0;
-	$existing_sc_batch = $sc_class_id > 0 ? $wpdb->get_row(
-		$wpdb->prepare(
-			"SELECT * FROM $batches_table WHERE class_id = %d AND LOWER(TRIM(batch_name)) = LOWER(TRIM(%s)) LIMIT 1",
-			$sc_class_id,
-			(string) $batch->batch_name
-		)
-	) : null;
+	$sc_batch_id  = 0;
+	$sc_batch_ids = array();
 
-	if ( $existing_sc_batch ) {
-		$sc_batch_id   = (int) $existing_sc_batch->id;
-		$batch_updates = array();
-		$batch_formats = array();
-
-		if ( empty( $existing_sc_batch->is_active ) ) {
-			$batch_updates['is_active'] = 1;
-			$batch_formats[]            = '%d';
-		}
-		if ( '' !== $teacher_name && empty( $existing_sc_batch->teacher_name ) ) {
-			$batch_updates['teacher_name'] = $teacher_name;
-			$batch_formats[]               = '%s';
-		}
-		if ( $sig_id > 0 && empty( $existing_sc_batch->teacher_signature_id ) ) {
-			$batch_updates['teacher_signature_id'] = $sig_id;
-			$batch_formats[]                       = '%d';
-		}
-		if ( '' !== $sig_url && empty( $existing_sc_batch->teacher_signature_url ) ) {
-			$batch_updates['teacher_signature_url'] = $sig_url;
-			$batch_formats[]                        = '%s';
-		}
-
-		if ( ! empty( $batch_updates ) ) {
-			$wpdb->update(
-				$batches_table,
-				$batch_updates,
-				array( 'id' => $sc_batch_id ),
-				$batch_formats,
-				array( '%d' )
-			);
-		}
-	} elseif ( $sc_class_id > 0 ) {
-		$wpdb->insert(
-			$batches_table,
-			array(
-				'class_id'              => $sc_class_id,
-				'batch_name'            => (string) $batch->batch_name,
-				'teacher_name'          => $teacher_name,
-				'teacher_signature_url' => $sig_url,
-				'teacher_signature_id'  => $sig_id,
-				'is_active'             => 1,
-				'created_at'            => $now_mysql,
-			),
-			array( '%d', '%s', '%s', '%s', '%d', '%d', '%s' )
+	if ( $sc_class_id > 0 ) {
+		$target_batch_norm = cmp_smartcertify_normalize_label( $batch->batch_name );
+		$matching_batches  = array();
+		$exact_batches     = (array) $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT * FROM $batches_table WHERE class_id = %d ORDER BY id ASC",
+				$sc_class_id
+			)
 		);
-		$sc_batch_id = (int) $wpdb->insert_id;
+		foreach ( $exact_batches as $b_cand ) {
+			if ( cmp_smartcertify_normalize_label( $b_cand->batch_name ) === $target_batch_norm ) {
+				$matching_batches[] = $b_cand;
+			}
+		}
+
+		if ( ! empty( $matching_batches ) ) {
+			foreach ( $matching_batches as $existing_sc_batch ) {
+				$bid_item       = (int) $existing_sc_batch->id;
+				$sc_batch_ids[] = $bid_item;
+				$batch_updates  = array();
+				$batch_formats  = array();
+
+				if ( empty( $existing_sc_batch->is_active ) ) {
+					$batch_updates['is_active'] = 1;
+					$batch_formats[]            = '%d';
+				}
+				if ( '' !== $teacher_name && empty( $existing_sc_batch->teacher_name ) ) {
+					$batch_updates['teacher_name'] = $teacher_name;
+					$batch_formats[]               = '%s';
+				}
+				if ( $sig_id > 0 && empty( $existing_sc_batch->teacher_signature_id ) ) {
+					$batch_updates['teacher_signature_id'] = $sig_id;
+					$batch_formats[]                       = '%d';
+				}
+				if ( '' !== $sig_url && empty( $existing_sc_batch->teacher_signature_url ) ) {
+					$batch_updates['teacher_signature_url'] = $sig_url;
+					$batch_formats[]                        = '%s';
+				}
+
+				if ( ! empty( $batch_updates ) ) {
+					$wpdb->update(
+						$batches_table,
+						$batch_updates,
+						array( 'id' => $bid_item ),
+						$batch_formats,
+						array( '%d' )
+					);
+				}
+			}
+			$sc_batch_id = (int) $sc_batch_ids[0];
+		} else {
+			$clean_batch_name = wp_specialchars_decode( trim( (string) $batch->batch_name ), ENT_QUOTES );
+			$ins_batch        = $wpdb->insert(
+				$batches_table,
+				array(
+					'class_id'              => $sc_class_id,
+					'batch_name'            => $clean_batch_name,
+					'teacher_name'          => $teacher_name,
+					'teacher_signature_url' => $sig_url,
+					'teacher_signature_id'  => $sig_id,
+					'is_active'             => 1,
+					'created_at'            => $now_mysql,
+				),
+				array( '%d', '%s', '%s', '%s', '%d', '%d', '%s' )
+			);
+			if ( false === $ins_batch ) {
+				$last_error = (string) ( $wpdb->last_error ?? '' );
+			} else {
+				$sc_batch_id  = (int) $wpdb->insert_id;
+				$sc_batch_ids = array( $sc_batch_id );
+			}
+		}
 	}
 
 	return array(
 		'sc_class_id'           => $sc_class_id,
+		'sc_class_name'         => $sc_class_name,
 		'sc_batch_id'           => $sc_batch_id,
+		'sc_batch_ids'          => $sc_batch_ids,
 		'teacher_name'          => $teacher_name,
 		'teacher_signature_id'  => $sig_id,
 		'teacher_signature_url' => $sig_url,
+		'error'                 => $last_error,
 	);
 }
 
@@ -440,32 +552,48 @@ function cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql = '' ) {
  * @param string $code               Target certificate code (last 6 mobile digits).
  * @param string $now_mysql          Current MySQL datetime.
  * @param bool   $touch_generated_at Whether to set last_generated_at to $now_mysql.
- * @return string Effective code saved in wp_smartcertify_codes.
+ * @param string $sc_class_name      Exact SmartCertify class_name matching smartcertify_classes.
+ * @return string|WP_Error Effective code saved in wp_smartcertify_codes, or WP_Error on DB write failure.
  */
-function cmp_smartcertify_upsert_student_code( $sc_class_id, $sc_batch_id, $batch, $student, $code, $now_mysql, $touch_generated_at = false ) {
+function cmp_smartcertify_upsert_student_code( $sc_class_id, $sc_batch_id, $batch, $student, $code, $now_mysql, $touch_generated_at = false, $sc_class_name = '' ) {
 	global $wpdb;
 
-	$codes_table = $wpdb->prefix . 'smartcertify_codes';
-	$clean_phone = preg_replace( '/\D+/', '', (string) ( $student->phone ?? '' ) );
-	$phone_tail  = strlen( $clean_phone ) >= 6 ? substr( $clean_phone, -10 ) : '';
+	$codes_table    = $wpdb->prefix . 'smartcertify_codes';
+	$cols_map       = cmp_smartcertify_ensure_codes_schema_ready();
+	$target_cname   = '' !== trim( (string) $sc_class_name ) ? (string) $sc_class_name : (string) $batch->class_name;
+	$clean_phone    = preg_replace( '/\D+/', '', (string) ( $student->phone ?? '' ) );
+	$phone_tail     = strlen( $clean_phone ) >= 6 ? substr( $clean_phone, -10 ) : '';
 	$download_limit = max( 1, (int) get_option( 'smartcertify_default_download_limit', 5 ) );
 
+	// 1. Match by student name strictly inside this batch first (never steal a sibling's shared-phone row).
 	$existing_code = $wpdb->get_row(
 		$wpdb->prepare(
-			"SELECT id, code, download_count, status FROM $codes_table
+			"SELECT id, class_id, class_name, code, student_name, download_count, status FROM $codes_table
 			 WHERE batch_id = %d
-			   AND (
-			       LOWER(TRIM(student_name)) = LOWER(TRIM(%s))
-			       OR (%s <> '' AND student_phone LIKE %s)
-			   )
+			   AND LOWER(TRIM(student_name)) = LOWER(TRIM(%s))
 			 ORDER BY id ASC
 			 LIMIT 1",
 			$sc_batch_id,
-			(string) $student->name,
-			$phone_tail,
-			'' !== $phone_tail ? '%' . $wpdb->esc_like( $phone_tail ) : ''
+			(string) $student->name
 		)
 	);
+
+	// 2. Fallback: match by phone only if that row belongs to an unnamed/matching record.
+	if ( ! $existing_code && '' !== $phone_tail ) {
+		$phone_row = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT id, class_id, class_name, code, student_name, download_count, status FROM $codes_table
+				 WHERE batch_id = %d AND student_phone LIKE %s
+				 ORDER BY id ASC
+				 LIMIT 1",
+				$sc_batch_id,
+				'%' . $wpdb->esc_like( $phone_tail ) . '%'
+			)
+		);
+		if ( $phone_row && '' === trim( (string) $phone_row->student_name ) ) {
+			$existing_code = $phone_row;
+		}
+	}
 
 	if ( ! $existing_code ) {
 		// Check unique key collision inside this same batch+class before inserting.
@@ -473,7 +601,7 @@ function cmp_smartcertify_upsert_student_code( $sc_class_id, $sc_batch_id, $batc
 			$wpdb->prepare(
 				"SELECT id FROM $codes_table WHERE batch_id = %d AND class_name = %s AND code = %s LIMIT 1",
 				$sc_batch_id,
-				(string) $batch->class_name,
+				$target_cname,
 				$code
 			)
 		);
@@ -485,41 +613,55 @@ function cmp_smartcertify_upsert_student_code( $sc_class_id, $sc_batch_id, $batc
 			);
 		}
 
-		$insert_data = array(
-			'class_id'       => $sc_class_id,
-			'batch_id'       => $sc_batch_id,
-			'class_name'     => (string) $batch->class_name,
-			'code'           => $code,
-			'student_name'   => (string) $student->name,
-			'student_email'  => ! empty( $student->email ) ? (string) $student->email : '',
-			'student_phone'  => ! empty( $student->phone ) ? (string) $student->phone : '',
-			'status'         => 'active',
-			'download_count' => 0,
-			'download_limit' => $download_limit,
-			'created_at'     => $now_mysql,
+		$candidate_data = array(
+			'class_id'       => array( $sc_class_id, '%d' ),
+			'batch_id'       => array( $sc_batch_id, '%d' ),
+			'class_name'     => array( $target_cname, '%s' ),
+			'code'           => array( $code, '%s' ),
+			'student_name'   => array( (string) $student->name, '%s' ),
+			'student_email'  => array( ! empty( $student->email ) ? (string) $student->email : '', '%s' ),
+			'student_phone'  => array( ! empty( $student->phone ) ? (string) $student->phone : '', '%s' ),
+			'status'         => array( 'active', '%s' ),
+			'download_count' => array( 0, '%d' ),
+			'download_limit' => array( $download_limit, '%d' ),
+			'created_at'     => array( $now_mysql, '%s' ),
 		);
-		$insert_fmt = array( '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s' );
-
 		if ( $touch_generated_at ) {
-			$insert_data['last_generated_at'] = $now_mysql;
-			$insert_fmt[]                     = '%s';
+			$candidate_data['last_generated_at'] = array( $now_mysql, '%s' );
 		}
 
-		$wpdb->insert( $codes_table, $insert_data, $insert_fmt );
+		$insert_data = array();
+		$insert_fmt  = array();
+		foreach ( $candidate_data as $col_name => $pair ) {
+			if ( empty( $cols_map ) || isset( $cols_map[ $col_name ] ) ) {
+				$insert_data[ $col_name ] = $pair[0];
+				$insert_fmt[]             = $pair[1];
+			}
+		}
+
+		$ok = $wpdb->insert( $codes_table, $insert_data, $insert_fmt );
+		if ( false === $ok ) {
+			$db_err = ! empty( $wpdb->last_error ) ? (string) $wpdb->last_error : __( 'Database insert into smartcertify_codes failed.', 'class-manager-pro' );
+			return new WP_Error( 'cmp_smartcertify_insert_failed', $db_err );
+		}
+
 		return $code;
 	}
 
-	$updates = array();
-	$formats = array();
+	$updates    = array();
+	$formats    = array();
 	$saved_code = (string) $existing_code->code;
 
-	// Automatically migrate legacy broken CMP-B...-S... codes to the student's 6-digit phone code.
-	if ( cmp_smartcertify_is_legacy_broken_code( $saved_code ) ) {
+	// Upgrade legacy broken hyphenated codes OR any un-downloaded mismatched code to current 6-digit phone code.
+	$should_upgrade_code = cmp_smartcertify_is_legacy_broken_code( $saved_code )
+		|| ( 0 === (int) $existing_code->download_count && 0 !== strcasecmp( $saved_code, $code ) );
+
+	if ( $should_upgrade_code ) {
 		$conflict_id = (int) $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT id FROM $codes_table WHERE batch_id = %d AND class_name = %s AND code = %s AND id != %d LIMIT 1",
 				$sc_batch_id,
-				(string) $batch->class_name,
+				$target_cname,
 				$code,
 				(int) $existing_code->id
 			)
@@ -531,6 +673,18 @@ function cmp_smartcertify_upsert_student_code( $sc_class_id, $sc_batch_id, $batc
 		}
 	}
 
+	if ( (int) ( $existing_code->class_id ?? 0 ) !== $sc_class_id && ( empty( $cols_map ) || isset( $cols_map['class_id'] ) ) ) {
+		$updates['class_id'] = $sc_class_id;
+		$formats[]           = '%d';
+	}
+	if ( '' !== $target_cname && (string) ( $existing_code->class_name ?? '' ) !== $target_cname ) {
+		$updates['class_name'] = $target_cname;
+		$formats[]             = '%s';
+	}
+	if ( '' === trim( (string) ( $existing_code->student_name ?? '' ) ) ) {
+		$updates['student_name'] = (string) $student->name;
+		$formats[]               = '%s';
+	}
 	if ( 'active' !== strtolower( (string) $existing_code->status ) ) {
 		$updates['status'] = 'active';
 		$formats[]         = '%s';
@@ -549,13 +703,17 @@ function cmp_smartcertify_upsert_student_code( $sc_class_id, $sc_batch_id, $batc
 	}
 
 	if ( ! empty( $updates ) ) {
-		$wpdb->update(
+		$ok = $wpdb->update(
 			$codes_table,
 			$updates,
 			array( 'id' => (int) $existing_code->id ),
 			$formats,
 			array( '%d' )
 		);
+		if ( false === $ok ) {
+			$db_err = ! empty( $wpdb->last_error ) ? (string) $wpdb->last_error : __( 'Database update on smartcertify_codes failed.', 'class-manager-pro' );
+			return new WP_Error( 'cmp_smartcertify_update_failed', $db_err );
+		}
 	}
 
 	return $saved_code;
@@ -606,41 +764,62 @@ function cmp_get_batch_certificate_records( $batch_id ) {
 
 	$sc_batch_ids_meta = cmp_smartcertify_resolve_batch_ids( $batch );
 	$sc_batch_id       = (int) $sc_batch_ids_meta['sc_batch_id'];
+	$sc_batch_ids      = ! empty( $sc_batch_ids_meta['sc_batch_ids'] ) ? array_map( 'intval', (array) $sc_batch_ids_meta['sc_batch_ids'] ) : array();
 
-	$sc_codes = array();
-	$sc_certs = array();
-	$sc_logs  = array();
-
-	if ( $has_codes_table ) {
-		if ( $sc_batch_id > 0 ) {
-			$code_rows = $wpdb->get_results(
-				$wpdb->prepare(
-					"SELECT * FROM $codes_table WHERE batch_id = %d",
-					$sc_batch_id
-				)
-			);
+	$load_sc_codes = static function ( $target_batch_ids, $fallback_batch_id ) use ( $wpdb, $codes_table ) {
+		$map  = array();
+		$rows = array();
+		if ( ! empty( $target_batch_ids ) ) {
+			$placeholders = implode( ',', array_fill( 0, count( $target_batch_ids ), '%d' ) );
+			$rows         = (array) $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $codes_table WHERE batch_id IN ($placeholders)", $target_batch_ids ) );
 		} else {
-			$code_rows = $wpdb->get_results(
-				$wpdb->prepare(
-					"SELECT * FROM $codes_table WHERE batch_id = %d",
-					$batch_id
-				)
-			);
+			$rows = (array) $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $codes_table WHERE batch_id = %d", $fallback_batch_id ) );
 		}
-		foreach ( $code_rows as $cr ) {
+		foreach ( $rows as $cr ) {
 			$clean_name  = strtolower( trim( (string) $cr->student_name ) );
 			$clean_phone = preg_replace( '/\D+/', '', (string) $cr->student_phone );
 			if ( ! empty( $cr->code ) ) {
-				$sc_codes[ 'code_' . strtoupper( trim( (string) $cr->code ) ) ] = $cr;
+				$map[ 'code_' . strtoupper( trim( (string) $cr->code ) ) ] = $cr;
 			}
 			if ( $clean_name ) {
-				$sc_codes[ 'name_' . $clean_name ] = $cr;
+				$map[ 'name_' . $clean_name ] = $cr;
 			}
 			if ( $clean_phone ) {
-				$sc_codes[ 'phone_' . $clean_phone ] = $cr;
+				$map[ 'phone_' . $clean_phone ] = $cr;
 				if ( strlen( $clean_phone ) >= 6 ) {
-					$sc_codes[ 'phone6_' . substr( $clean_phone, -6 ) ] = $cr;
+					$map[ 'phone6_' . substr( $clean_phone, -6 ) ] = $cr;
 				}
+			}
+		}
+		return array( $map, $rows );
+	};
+
+	$sc_codes  = array();
+	$code_rows = array();
+	$sc_certs  = array();
+	$sc_logs   = array();
+
+	if ( $has_codes_table ) {
+		list( $sc_codes, $code_rows ) = $load_sc_codes( $sc_batch_ids, $batch_id );
+
+		// Self-heal once every 15s if batch is completed and SmartCertify is missing codes or has broken CMP-B codes.
+		if ( 'completed' === (string) $batch->status && false === get_transient( 'cmp_sc_autosync_' . $batch_id ) ) {
+			$needs_sync = empty( $code_rows ) || count( $code_rows ) < count( $students );
+			if ( ! $needs_sync ) {
+				foreach ( $code_rows as $cr_check ) {
+					if ( cmp_smartcertify_is_legacy_broken_code( (string) ( $cr_check->code ?? '' ) ) ) {
+						$needs_sync = true;
+						break;
+					}
+				}
+			}
+			if ( $needs_sync ) {
+				set_transient( 'cmp_sc_autosync_' . $batch_id, 1, 15 );
+				cmp_auto_generate_batch_certificates( $batch_id, false, true );
+				$sc_batch_ids_meta = cmp_smartcertify_resolve_batch_ids( $batch );
+				$sc_batch_id       = (int) $sc_batch_ids_meta['sc_batch_id'];
+				$sc_batch_ids      = ! empty( $sc_batch_ids_meta['sc_batch_ids'] ) ? array_map( 'intval', (array) $sc_batch_ids_meta['sc_batch_ids'] ) : array();
+				list( $sc_codes, $code_rows ) = $load_sc_codes( $sc_batch_ids, $batch_id );
 			}
 		}
 	}
@@ -780,12 +959,12 @@ function cmp_get_batch_certificate_records( $batch_id ) {
 			}
 		}
 
-		// Fallback code if generated or batch is completed
-		if ( ( empty( $code ) || ( cmp_smartcertify_is_legacy_broken_code( $code ) && empty( $pdf_url ) ) ) && ( 'completed' === (string) $batch->status || $sc_cert || $cmp_cert || $sc_code ) ) {
+		// Fallback code only when SmartCertify isn't installed or already synced
+		if ( ( empty( $code ) || ( cmp_smartcertify_is_legacy_broken_code( $code ) && empty( $pdf_url ) ) ) && ( ! $has_codes_table && ( 'completed' === (string) $batch->status || $cmp_cert ) || $sc_cert || $sc_code ) ) {
 			$code = $expected_code;
 		}
 
-		// Determine status
+		// Determine status honestly against wp_smartcertify_codes when SmartCertify is installed
 		if ( $download_count > 0 ) {
 			$status_key   = 'downloaded';
 			$status_label = __( 'Downloaded', 'class-manager-pro' );
@@ -795,6 +974,15 @@ function cmp_get_batch_certificate_records( $batch_id ) {
 			$status_key   = 'generated';
 			$status_label = __( 'PDF Generated', 'class-manager-pro' );
 			$generated_count++;
+		} elseif ( $has_codes_table && empty( $sc_code ) && empty( $sc_cert ) ) {
+			$status_key   = 'not_generated';
+			$status_label = 'completed' === (string) $batch->status
+				? __( 'Not Synced to SmartCertify', 'class-manager-pro' )
+				: __( 'No Code Assigned', 'class-manager-pro' );
+			if ( '' === $code ) {
+				$code = $expected_code;
+			}
+			$pending_count++;
 		} elseif ( ! empty( $code ) || ! empty( $sc_code ) || ! empty( $cmp_cert ) || 'completed' === (string) $batch->status ) {
 			$status_key   = 'code_ready';
 			$status_label = __( 'Code Assigned (On-Demand)', 'class-manager-pro' );
@@ -899,22 +1087,29 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false, $on_de
 
 	$has_sc      = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $codes_table ) ) ) === $codes_table
 		&& $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $classes_table ) ) ) === $classes_table;
-	$sc_class_id = 0;
-	$sc_batch_id = 0;
-	$sc_sync     = array(
+	$sc_class_id   = 0;
+	$sc_class_name = (string) $batch->class_name;
+	$sc_batch_id   = 0;
+	$sc_batch_ids  = array();
+	$sc_sync       = array(
 		'teacher_name'          => '',
 		'teacher_signature_id'  => 0,
 		'teacher_signature_url' => '',
+		'error'                 => '',
 	);
 
 	if ( $has_sc ) {
-		$sc_sync     = cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql );
-		$sc_class_id = (int) $sc_sync['sc_class_id'];
-		$sc_batch_id = (int) $sc_sync['sc_batch_id'];
+		$sc_sync       = cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql );
+		$sc_class_id   = (int) $sc_sync['sc_class_id'];
+		$sc_class_name = (string) ( $sc_sync['sc_class_name'] ?? $batch->class_name );
+		$sc_batch_id   = (int) $sc_sync['sc_batch_id'];
+		$sc_batch_ids  = ! empty( $sc_sync['sc_batch_ids'] ) ? array_map( 'intval', (array) $sc_sync['sc_batch_ids'] ) : ( $sc_batch_id ? array( $sc_batch_id ) : array() );
 	}
 
 	$registered_count = 0;
 	$generated_count  = 0;
+	$failed_count     = 0;
+	$first_error      = ! empty( $sc_sync['error'] ) ? (string) $sc_sync['error'] : '';
 	$used_codes       = array();
 
 	foreach ( $students as $st ) {
@@ -922,21 +1117,34 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false, $on_de
 		$code       = cmp_generate_student_certificate_code( $st, $batch_id, $used_codes );
 		$serial     = 'SC-' . strtoupper( substr( md5( $batch_id . '-' . $student_id . '-' . $st->name ), 0, 8 ) );
 		$pdf_url    = isset( $cmp_stored[ $student_id ]['pdf_url'] ) ? $cmp_stored[ $student_id ]['pdf_url'] : '';
+		$student_synced = ! $has_sc;
 
-		// If SmartCertify is present, insert/ensure 6-digit phone code in wp_smartcertify_codes
-		if ( $has_sc && $sc_class_id && $sc_batch_id ) {
-			$code = cmp_smartcertify_upsert_student_code(
-				$sc_class_id,
-				$sc_batch_id,
-				$batch,
-				$st,
-				$code,
-				$now_mysql,
-				$force && ! $on_demand_only
-			);
+		// If SmartCertify is present, insert/ensure 6-digit phone code in wp_smartcertify_codes across matching active batch rows.
+		if ( $has_sc && $sc_class_id && ! empty( $sc_batch_ids ) ) {
+			foreach ( $sc_batch_ids as $target_sc_bid ) {
+				$upsert_res = cmp_smartcertify_upsert_student_code(
+					$sc_class_id,
+					$target_sc_bid,
+					$batch,
+					$st,
+					$code,
+					$now_mysql,
+					$force && ! $on_demand_only,
+					$sc_class_name
+				);
+				if ( is_wp_error( $upsert_res ) ) {
+					$failed_count++;
+					if ( '' === $first_error ) {
+						$first_error = $upsert_res->get_error_message();
+					}
+				} else {
+					$code           = (string) $upsert_res;
+					$student_synced = true;
+				}
+			}
 
 			// Only generate PDF in storage if explicit bulk PDF generation requested ($force = true and not on_demand_only)
-			if ( $force && ! $on_demand_only && class_exists( 'SmartCert_Service' ) ) {
+			if ( $student_synced && $force && ! $on_demand_only && class_exists( 'SmartCert_Service' ) ) {
 				$issue_res = SmartCert_Service::issue_certificate( array(
 					'class_id'              => $sc_class_id,
 					'batch_id'              => $sc_batch_id,
@@ -963,11 +1171,18 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false, $on_de
 					$generated_count++;
 				}
 			}
+		} elseif ( $has_sc && '' === $first_error ) {
+			$failed_count++;
+			$first_error = __( 'Could not resolve SmartCertify class or batch ID.', 'class-manager-pro' );
 		}
 
 		$used_codes[ strtoupper( $code ) ] = true;
 
-		$current_status = ! empty( $pdf_url ) ? 'generated' : ( isset( $cmp_stored[ $student_id ]['status'] ) && 'downloaded' === $cmp_stored[ $student_id ]['status'] ? 'downloaded' : 'code_ready' );
+		$current_status = ! empty( $pdf_url )
+			? 'generated'
+			: ( ! $student_synced
+				? 'not_generated'
+				: ( isset( $cmp_stored[ $student_id ]['status'] ) && 'downloaded' === $cmp_stored[ $student_id ]['status'] ? 'downloaded' : 'code_ready' ) );
 
 		// Update CMP internal tracking
 		$cmp_stored[ $student_id ] = array(
@@ -980,10 +1195,20 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false, $on_de
 			'status'       => $current_status,
 		);
 
-		$registered_count++;
+		if ( $student_synced ) {
+			$registered_count++;
+		}
 	}
 
 	update_option( 'cmp_batch_certs_' . $batch_id, $cmp_stored );
+
+	if ( $failed_count > 0 || '' !== $first_error ) {
+		update_option( 'cmp_smartcertify_last_sync_status', 'Error: ' . $first_error );
+		update_option( 'cmp_smartcertify_last_sync_error_' . $batch_id, $first_error );
+	} else {
+		update_option( 'cmp_smartcertify_last_sync_status', sprintf( 'Synced %d code(s) for batch "%s" at %s', $registered_count, $batch->batch_name, $now_mysql ) );
+		delete_option( 'cmp_smartcertify_last_sync_error_' . $batch_id );
+	}
 
 	// Trigger SmartCertify batch completed hook with on_demand mode so it does NOT generate bulk PDFs
 	do_action(
@@ -1001,15 +1226,27 @@ function cmp_auto_generate_batch_certificates( $batch_id, $force = false, $on_de
 		)
 	);
 
+		if ( $failed_count > 0 && 0 === $registered_count ) {
+			return array(
+				'success'   => false,
+				'message'   => sprintf( __( 'Could not sync certificate codes to SmartCertify for batch "%1$s": %2$s', 'class-manager-pro' ), $batch->batch_name, $first_error ),
+				'generated' => $generated_count,
+				'assigned'  => $registered_count,
+			);
+		}
+
 		$message = $force && ! $on_demand_only
 			? sprintf( __( 'Certificates successfully generated for %d students in batch "%s".', 'class-manager-pro' ), $generated_count, $batch->batch_name )
-			: sprintf( __( 'Certificate codes assigned for %d students in batch "%s". Ready for on-demand generation.', 'class-manager-pro' ), $registered_count, $batch->batch_name );
+			: ( $failed_count > 0
+				? sprintf( __( 'Assigned %1$d certificate code(s) for batch "%2$s", but %3$d failed (%4$s).', 'class-manager-pro' ), $registered_count, $batch->batch_name, $failed_count, $first_error )
+				: sprintf( __( 'Certificate codes assigned for %d students in batch "%s". Ready for on-demand generation.', 'class-manager-pro' ), $registered_count, $batch->batch_name ) );
 
 		return array(
-			'success'   => true,
+			'success'   => 0 === $failed_count,
 			'message'   => $message,
 			'generated' => $generated_count,
 			'assigned'  => $registered_count,
+			'failed'    => $failed_count,
 		);
 	} catch ( Throwable $e ) {
 		return array(
@@ -1085,12 +1322,19 @@ function cmp_handle_generate_single_student_certificate() {
 		&& $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $classes_table ) ) ) === $classes_table;
 
 	if ( $has_sc ) {
-		$sc_sync     = cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql );
-		$sc_class_id = (int) $sc_sync['sc_class_id'];
-		$sc_batch_id = (int) $sc_sync['sc_batch_id'];
+		$sc_sync       = cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql );
+		$sc_class_id   = (int) $sc_sync['sc_class_id'];
+		$sc_class_name = (string) ( $sc_sync['sc_class_name'] ?? $batch->class_name );
+		$sc_batch_id   = (int) $sc_sync['sc_batch_id'];
+		$sc_batch_ids  = ! empty( $sc_sync['sc_batch_ids'] ) ? array_map( 'intval', (array) $sc_sync['sc_batch_ids'] ) : ( $sc_batch_id ? array( $sc_batch_id ) : array() );
 
-		if ( $sc_class_id && $sc_batch_id ) {
-			$code = cmp_smartcertify_upsert_student_code( $sc_class_id, $sc_batch_id, $batch, $student, $code, $now_mysql, true );
+		if ( $sc_class_id && ! empty( $sc_batch_ids ) ) {
+			foreach ( $sc_batch_ids as $target_sc_bid ) {
+				$upsert_res = cmp_smartcertify_upsert_student_code( $sc_class_id, $target_sc_bid, $batch, $student, $code, $now_mysql, true, $sc_class_name );
+				if ( ! is_wp_error( $upsert_res ) ) {
+					$code = (string) $upsert_res;
+				}
+			}
 		}
 
 		// Generate the single certificate on demand
@@ -1291,11 +1535,17 @@ function cmp_smartcertify_sync_student_if_batch_completed( $payload ) {
 		&& $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $classes_table ) ) ) === $classes_table;
 
 	if ( $has_sc ) {
-		$sc_sync     = cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql );
-		$sc_class_id = (int) $sc_sync['sc_class_id'];
-		$sc_batch_id = (int) $sc_sync['sc_batch_id'];
-		if ( $sc_class_id && $sc_batch_id ) {
-			$code = cmp_smartcertify_upsert_student_code( $sc_class_id, $sc_batch_id, $batch, $student, $code, $now_mysql, false );
+		$sc_sync       = cmp_smartcertify_ensure_class_and_batch( $batch, $now_mysql );
+		$sc_class_id   = (int) $sc_sync['sc_class_id'];
+		$sc_class_name = (string) ( $sc_sync['sc_class_name'] ?? $batch->class_name );
+		$sc_batch_ids  = ! empty( $sc_sync['sc_batch_ids'] ) ? array_map( 'intval', (array) $sc_sync['sc_batch_ids'] ) : ( ! empty( $sc_sync['sc_batch_id'] ) ? array( (int) $sc_sync['sc_batch_id'] ) : array() );
+		if ( $sc_class_id && ! empty( $sc_batch_ids ) ) {
+			foreach ( $sc_batch_ids as $target_sc_bid ) {
+				$upsert_res = cmp_smartcertify_upsert_student_code( $sc_class_id, $target_sc_bid, $batch, $student, $code, $now_mysql, false, $sc_class_name );
+				if ( ! is_wp_error( $upsert_res ) ) {
+					$code = (string) $upsert_res;
+				}
+			}
 		}
 	}
 

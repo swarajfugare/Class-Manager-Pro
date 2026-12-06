@@ -5620,6 +5620,8 @@ function cmp_handle_toggle_batch_status() {
 		array( '%d' )
 	);
 
+	cmp_flush_dashboard_cache();
+
 	cmp_log_admin_action(
 		'update_batch_status',
 		'batch',

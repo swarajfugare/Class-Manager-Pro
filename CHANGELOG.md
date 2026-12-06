@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.4.3 - Certificate Codes Fixed: Last 6 Mobile Digits & SmartCertify Sync Repair
+
+- **Fixed SmartCertify Code Rejection & Sync Failures (`includes/smartcertify-integration.php`, `includes/functions.php`)**:
+  - Switched student certificate codes from broken hyphenated `CMP-B...-S...` strings to the **last 6 digits of the customer's mobile number** (e.g. `543210`), matching SmartCertify's `SmartCert_Helpers::sanitize_code()` alphanumeric check so customers never hit "Invalid code or class" on the download page.
+  - Fixed strict MySQL/MariaDB `INSERT INTO wp_smartcertify_codes` failures caused by passing `'last_generated_at' => null` as a `'%s'` empty string during on-demand code assignment on batch completion.
+  - Scoped code existence lookups strictly to `batch_id` (removing the cross-batch `OR code = %s` bug) so repeat students enrolling across multiple batches get valid active codes in every batch, and automatically upgraded legacy `CMP-B...` codes to 6-digit phone codes.
+  - Synced `is_active = 1`, `teacher_name`, `teacher_signature_id`, and `teacher_signature_url` into `wp_smartcertify_batches`, flushed dashboard/batch caches when marking a batch complete, and automatically synced late student additions in already-completed batches.
+
 ## 4.4.2 - Non-Blocking Batch Import Payment Workspace & Razorpay CPU Optimization
 
 - **Instant Batch Import Payment Screen Opening (`admin/batches.php`, `admin/razorpay-import.php`, `assets/js/admin.js`)**:
